@@ -98,6 +98,13 @@ func parseClip(a obj) *Clip {
 			continue
 		}
 		score := short / 100
+		// Start with the 720p rendition when available, including older Apple TV HD.
+		if short == 720 {
+			score = 13
+		}
+		if max(num(addr["width"]), num(addr["height"])) > 1920 {
+			score -= 5
+		}
 		if strings.HasPrefix(str(rate["gear_name"]), "normal") {
 			score += 4
 		}

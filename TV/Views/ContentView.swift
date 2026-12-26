@@ -197,13 +197,20 @@ struct Playback: View {
       }
       #if targetEnvironment(simulator)
         if video.progress > 0 && !video.waiting {
-          Text("播放中").font(.system(size: 22)).frame(maxHeight: .infinity, alignment: .top).padding(
+          Text("播放中 · " + video.routeLabel).font(.system(size: 22)).frame(
+            maxHeight: .infinity, alignment: .top
+          ).padding(
             .top, 64
           ).accessibilityIdentifier("position")
         }
       #endif
       if video.failed {
-        Text("视频加载失败，按中央键重试或下滑切换").padding(24).background(.ultraThinMaterial, in: Capsule())
+        VStack(spacing: 16) {
+          Text("视频暂时无法播放").font(.title3.bold())
+          Text(video.failureReason).font(.system(size: 28, design: .monospaced)).foregroundStyle(
+            mintTV)
+          Text("按中央键重试或下滑切换").font(.system(size: 26))
+        }.padding(36).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26))
       } else if video.paused {
         Image(systemName: "play.fill").accessibilityIdentifier("paused").font(.system(size: 72))
           .padding(42).background(.black.opacity(0.48), in: Circle())

@@ -9,13 +9,21 @@ settings:
     TARGETED_DEVICE_FAMILY: 3
     SWIFT_VERSION: "5.0"
     GENERATE_INFOPLIST_FILE: YES
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: 3
+    MARKETING_VERSION: "1.0.1"
+    CURRENT_PROJECT_VERSION: 4
 targets:
   DouyinRemoteTV:
     platform: tvOS
     type: application
     sources: [TV]
+    info:
+      path: TV/Info.plist
+      properties:
+        CFBundleDisplayName: "抖音 · 客厅"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tv.livingroom.douyin.private

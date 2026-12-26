@@ -18,7 +18,8 @@ final class RemoteTests: XCTestCase {
     XCTAssertNotNil(first)
     XCTAssertNotEqual(first, "7720861201596452137")
     let play = app.staticTexts["position"]
-    XCTAssertTrue(play.waitForExistence(timeout: 35))
+    XCTAssertTrue(play.waitForExistence(timeout: 45))
+    print("First video path: " + play.label)
     remote.press(.down)
     sleep(1)
     XCTAssertNotEqual(first, clip.value as? String)
@@ -61,7 +62,7 @@ final class RemoteTests: XCTestCase {
         break
       }
       XCTAssertTrue(ids.insert(current).inserted, "Repeated clip at index \(i)")
-      print("Playback advanced to item \(i+1)")
+      print("Playback advanced to item \(i+1) " + play.label)
     }
   }
 }

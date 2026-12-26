@@ -9,6 +9,29 @@ final class PlayerController: ObservableObject {
   @Published var failed = false
   @Published var paused = false
   @Published var progress = 0.0
+  @Published private(set) var failureReason = ""
+  @Published private(set) var routeLabel = ""
+
+  private func reason(_ p: AVPlayer, clip: Clip) -> String {
+    var result: [String] = []
+    for entry in clip.URLs {
+      guard let url = URL(string: entry), url.host == "127.0.0.1" else { continue }
+      var path = url.path.utf8CString
+      let note = path.withUnsafeMutableBufferPointer { ptr -> String in
+        guard let output = RemoteTVStatus(ptr.baseAddress) else { return "" }
+        defer { RemoteTVRelease(output) }
+        return String(cString: output)
+      }
+      if !note.isEmpty && !result.contains(note) { result.append(note) }
+    }
+    if let err = (p.currentItem?.error ?? p.error) as NSError? {
+      result.append("AV \(err.code)")
+      if let detail = err.userInfo[NSUnderlyingErrorKey] as? NSError {
+        result.append(String(detail.code))
+      }
+    }
+    return result.isEmpty ? "连接超时" : result.joined(separator: " · ")
+  }
   private var queue: [String: AVPlayer] = [:]
   private var current: Clip?
 
@@ -24,7 +47,10 @@ final class PlayerController: ObservableObject {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       "Referer": "https://www.douyin.com/", "Origin": "https://www.douyin.com",
     ]
-    let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+    let asset =
+      url.host == "127.0.0.1"
+      ? AVURLAsset(url: url)
+      : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
     let item = AVPlayerItem(asset: asset)
     item.preferredForwardBufferDuration = 4
     let p = AVPlayer(playerItem: item)
@@ -110,6 +136,8 @@ final class PlayerController: ObservableObject {
     p.cancelPendingPrerolls()
     p.isMuted = false
     p.currentItem?.preferredForwardBufferDuration = 6
+    routeLabel = clip.URLs[index].hasPrefix("http://127.0.0.1:") ? "本机" : "直连"
+    failureReason = ""
     player = p
     waiting = true
     failed = false
@@ -168,9 +196,11 @@ final class PlayerController: ObservableObject {
           a.currentItem?.preferredForwardBufferDuration = 2
           alternative = a
         }
-        if let a = alternative, a.currentItem?.status == .readyToPlay {
+        if let a = alternative, a.currentItem?.status == .readyToPlay || broken || stalled >= 36 {
           p.pause()
-          if elapsed.isFinite && elapsed > 1 { a.seek(to: p.currentTime(), completionHandler: { _ in }) }
+          if elapsed.isFinite && elapsed > 1 {
+            a.seek(to: p.currentTime(), completionHandler: { _ in })
+          }
           self.queue[clip.id] = a
           alternative = nil
           self.play(clip, alternateIndex)
@@ -180,6 +210,7 @@ final class PlayerController: ObservableObject {
           p.pause()
           self.queue[clip.id] = nil
           self.waiting = false
+          self.failureReason = self.reason(p, clip: clip)
           self.failed = true
           self.unavailable?(clip.id)
           return

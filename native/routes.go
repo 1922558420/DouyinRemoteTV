@@ -30,8 +30,14 @@ func Handle(raw string) (out string) {
 	}
 	if r.Op == "restore" || r.Op == "logout" {
 		session = New()
+		playback.clear()
 	}
 	x, e := session.route(r)
+	if e == nil {
+		if items, ok := x["clips"].([]*Clip); ok {
+			playback.attach(items)
+		}
+	}
 	if e != nil {
 		x = obj{"error": e.Error()}
 	}
