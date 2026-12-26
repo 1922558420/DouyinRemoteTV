@@ -1,0 +1,24 @@
+name: tvOS device package
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  tvos:
+    runs-on: macos-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: native/go.sum
+      - run: cd native && go test ./...
+      - run: ./scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          path: dist/*.ipa
+          name: DouyinRemoteTV
+          retention-days: 7
+          if-no-files-found: error

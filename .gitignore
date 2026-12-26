@@ -1,0 +1,16 @@
+.DS_Store
+build/
+Build/
+dist/
+*.xcworkspace/
+xcuserdata/
+*.ipa
+*.mobileprovision
+*.p12
+*.pem
+*.key
+.env*
+*.cookies
+*.log
+*.xcresult/
+__pycache__/

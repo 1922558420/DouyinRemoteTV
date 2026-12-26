@@ -1,0 +1,2 @@
+extern char *RemoteTVCall(char *json);
+extern void RemoteTVRelease(char *result);

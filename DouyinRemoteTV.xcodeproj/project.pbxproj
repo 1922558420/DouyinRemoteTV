@@ -1,0 +1,482 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0E9A3A1265C1CA6AB81E529E /* PlayerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61308624CDD1831A5F1699D0 /* PlayerController.swift */; };
+		42EDD007058D52C9D98D26B0 /* FeedCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8485EA2A2CDF5E00D00EAF93 /* FeedCore.xcframework */; };
+		443BA1925DEBA17D59982E65 /* PlayerHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A953E17EFAC22511687E590 /* PlayerHostView.swift */; };
+		C37E69F40A984FC4DB3A8A47 /* RemoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BA305697837EB3E65179837 /* RemoteTests.swift */; };
+		CB88BBF6978EEC59BE17AE97 /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B13641D6812A61EF2113B00 /* Store.swift */; };
+		D23178EDE8D8AD458FED0F41 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 721D5C9264975F6A03F4D8D3 /* Assets.xcassets */; };
+		EC982B6843295438E4D17D15 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A5F502FE884744917CABEEA /* Models.swift */; };
+		F20DAF319084108B7C94607E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63025654AF11AFC0ECFE9872 /* ContentView.swift */; };
+		F3A1D0D1BB08086932350843 /* DouyinRemoteTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = F210AF8EC151E05DF06EAEED /* DouyinRemoteTV.swift */; };
+		F7FB27379B5D4E02A097F3FD /* Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13F2E17C36ACB248AD55AD7 /* Client.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A8DB34910546CE5A8D7D42E8 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 6AABD079F31C8AF13BFE0ED9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 99543134F59A0EE63F36EC89;
+			remoteInfo = DouyinRemoteTV;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		054133F4719BF73850DD97FF /* RemoteTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RemoteTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		1BA305697837EB3E65179837 /* RemoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteTests.swift; sourceTree = "<group>"; };
+		2A5F502FE884744917CABEEA /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		5B13641D6812A61EF2113B00 /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store.swift; sourceTree = "<group>"; };
+		61308624CDD1831A5F1699D0 /* PlayerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerController.swift; sourceTree = "<group>"; };
+		63025654AF11AFC0ECFE9872 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		6864C489DA2C75E279AC9C0A /* DouyinRemoteTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DouyinRemoteTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		721D5C9264975F6A03F4D8D3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		8485EA2A2CDF5E00D00EAF93 /* FeedCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = FeedCore.xcframework; path = build/FeedCore.xcframework; sourceTree = "<group>"; };
+		8A953E17EFAC22511687E590 /* PlayerHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerHostView.swift; sourceTree = "<group>"; };
+		A13F2E17C36ACB248AD55AD7 /* Client.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Client.swift; sourceTree = "<group>"; };
+		CA7BB9747CB1DAF538910467 /* Interop.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Interop.h; sourceTree = "<group>"; };
+		F210AF8EC151E05DF06EAEED /* DouyinRemoteTV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DouyinRemoteTV.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E8918DAB214592E68B533A4B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				42EDD007058D52C9D98D26B0 /* FeedCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		097493E975A63F0F4731161C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				6864C489DA2C75E279AC9C0A /* DouyinRemoteTV.app */,
+				054133F4719BF73850DD97FF /* RemoteTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		2E11A7CB809F8C829B1B198B /* TV */ = {
+			isa = PBXGroup;
+			children = (
+				721D5C9264975F6A03F4D8D3 /* Assets.xcassets */,
+				F210AF8EC151E05DF06EAEED /* DouyinRemoteTV.swift */,
+				CA7BB9747CB1DAF538910467 /* Interop.h */,
+				DDD14D6DF3697EC3866EC2A3 /* Core */,
+				F756D5C5EB404D2BDEAD05C2 /* Views */,
+			);
+			path = TV;
+			sourceTree = "<group>";
+		};
+		50001D7E71D0BD26410063B2 = {
+			isa = PBXGroup;
+			children = (
+				2E11A7CB809F8C829B1B198B /* TV */,
+				FE5F00FD92A0C4B88FE9BF2B /* UITests */,
+				58F48841EC62994050FD7937 /* Frameworks */,
+				097493E975A63F0F4731161C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		58F48841EC62994050FD7937 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				8485EA2A2CDF5E00D00EAF93 /* FeedCore.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		DDD14D6DF3697EC3866EC2A3 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				A13F2E17C36ACB248AD55AD7 /* Client.swift */,
+				2A5F502FE884744917CABEEA /* Models.swift */,
+				5B13641D6812A61EF2113B00 /* Store.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		F756D5C5EB404D2BDEAD05C2 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				63025654AF11AFC0ECFE9872 /* ContentView.swift */,
+				61308624CDD1831A5F1699D0 /* PlayerController.swift */,
+				8A953E17EFAC22511687E590 /* PlayerHostView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		FE5F00FD92A0C4B88FE9BF2B /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				1BA305697837EB3E65179837 /* RemoteTests.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		99543134F59A0EE63F36EC89 /* DouyinRemoteTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D794C80FC21EC129118E7E4B /* Build configuration list for PBXNativeTarget "DouyinRemoteTV" */;
+			buildPhases = (
+				D176D3BAE0B6B2DB23D54A8E /* Sources */,
+				FDD9766B0CBE99B592EF4920 /* Resources */,
+				E8918DAB214592E68B533A4B /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DouyinRemoteTV;
+			packageProductDependencies = (
+			);
+			productName = DouyinRemoteTV;
+			productReference = 6864C489DA2C75E279AC9C0A /* DouyinRemoteTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A3FAE3BF41B059D77A449702 /* RemoteTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5A40C13DDAE6EE29C36A5AFB /* Build configuration list for PBXNativeTarget "RemoteTests" */;
+			buildPhases = (
+				514890DA264A587EB5D6944B /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BCECEE497C464BF582AF7CB8 /* PBXTargetDependency */,
+			);
+			name = RemoteTests;
+			packageProductDependencies = (
+			);
+			productName = RemoteTests;
+			productReference = 054133F4719BF73850DD97FF /* RemoteTests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		6AABD079F31C8AF13BFE0ED9 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A3FAE3BF41B059D77A449702 = {
+						TestTargetID = 99543134F59A0EE63F36EC89;
+					};
+				};
+			};
+			buildConfigurationList = A68F6F8F6D26430115D0E77C /* Build configuration list for PBXProject "DouyinRemoteTV" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 50001D7E71D0BD26410063B2;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 097493E975A63F0F4731161C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				99543134F59A0EE63F36EC89 /* DouyinRemoteTV */,
+				A3FAE3BF41B059D77A449702 /* RemoteTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FDD9766B0CBE99B592EF4920 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D23178EDE8D8AD458FED0F41 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		514890DA264A587EB5D6944B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C37E69F40A984FC4DB3A8A47 /* RemoteTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D176D3BAE0B6B2DB23D54A8E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F7FB27379B5D4E02A097F3FD /* Client.swift in Sources */,
+				F20DAF319084108B7C94607E /* ContentView.swift in Sources */,
+				F3A1D0D1BB08086932350843 /* DouyinRemoteTV.swift in Sources */,
+				EC982B6843295438E4D17D15 /* Models.swift in Sources */,
+				0E9A3A1265C1CA6AB81E529E /* PlayerController.swift in Sources */,
+				443BA1925DEBA17D59982E65 /* PlayerHostView.swift in Sources */,
+				CB88BBF6978EEC59BE17AE97 /* Store.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		BCECEE497C464BF582AF7CB8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 99543134F59A0EE63F36EC89 /* DouyinRemoteTV */;
+			targetProxy = A8DB34910546CE5A8D7D42E8 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		08036B3E08E6E4A3B0169C1F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"build\"",
+				);
+				INFOPLIST_KEY_CFBundleDisplayName = "抖音 · 客厅";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = tv.livingroom.douyin.private;
+				SDKROOT = appletvos;
+				SWIFT_OBJC_BRIDGING_HEADER = TV/Interop.h;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		0AFE5CB175E3F1B0C2945708 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 3;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 16.0;
+			};
+			name = Release;
+		};
+		3D68B9ADB24161DF306AA1BF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = tv.livingroom.douyin.RemoteTests;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = DouyinRemoteTV;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Release;
+		};
+		B1A6F123F9FFDBD3E5D8EF2B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"build\"",
+				);
+				INFOPLIST_KEY_CFBundleDisplayName = "抖音 · 客厅";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = tv.livingroom.douyin.private;
+				SDKROOT = appletvos;
+				SWIFT_OBJC_BRIDGING_HEADER = TV/Interop.h;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		D8DB1369952D7C68D7E62744 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 3;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 16.0;
+			};
+			name = Debug;
+		};
+		F81B7F65B7204405D8B81D3C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = tv.livingroom.douyin.RemoteTests;
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = DouyinRemoteTV;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5A40C13DDAE6EE29C36A5AFB /* Build configuration list for PBXNativeTarget "RemoteTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F81B7F65B7204405D8B81D3C /* Debug */,
+				3D68B9ADB24161DF306AA1BF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A68F6F8F6D26430115D0E77C /* Build configuration list for PBXProject "DouyinRemoteTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D8DB1369952D7C68D7E62744 /* Debug */,
+				0AFE5CB175E3F1B0C2945708 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D794C80FC21EC129118E7E4B /* Build configuration list for PBXNativeTarget "DouyinRemoteTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				08036B3E08E6E4A3B0169C1F /* Debug */,
+				B1A6F123F9FFDBD3E5D8EF2B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 6AABD079F31C8AF13BFE0ED9 /* Project object */;
+}

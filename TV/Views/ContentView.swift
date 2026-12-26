@@ -1,0 +1,261 @@
+import AVFoundation
+import SwiftUI
+
+private let mintTV = Color(red: 0.16, green: 0.94, blue: 0.86)
+private let deep = Color(red: 0.045, green: 0.052, blue: 0.075)
+private func count(_ n: Int) -> String {
+  n >= 10000 ? String(format: "%.1f万", Double(n) / 10000) : String(n)
+}
+
+struct ContentView: View {
+  @EnvironmentObject var store: Store
+  @Environment(\.scenePhase) var phase
+  @State private var term = ""
+  var body: some View {
+    ZStack {
+      Color.black
+      Playback(video: store.video, cover: store.clip?.Cover)
+      if let x = store.clip {
+        Metadata(x: x)
+      } else {
+        VStack(spacing: 26) {
+          Image(systemName: "play.fill").font(.system(size: 80)).foregroundColor(mintTV)
+          Text(store.heading).font(.title.bold())
+          if store.loading {
+            ProgressView()
+            Text("正在加载视频…")
+          } else if !store.failure.isEmpty {
+            Text(store.failure)
+            Text("按中央键重试   ·   按返回键进入首页").foregroundStyle(.secondary)
+          }
+        }
+      }
+      if let panel = store.panel {
+        HStack(spacing: 0) {
+          Color.black.opacity(0.44)
+          VStack(alignment: .leading, spacing: 27) { drawer(panel) }
+            .padding(.horizontal, 65).padding(.vertical, 72)
+            .frame(width: panel == .comments ? 810 : 680, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .background(deep.opacity(0.985))
+            .id(panel)
+        }
+        .onExitCommand {
+          if panel == .search || panel == .account { store.open(.home) } else { store.open(nil) }
+        }
+      } else {
+        RemoteView(send: store.remote)
+      }
+      if !store.message.isEmpty {
+        Text(store.message).font(.system(size: 30, weight: .medium))
+          .padding(.horizontal, 36).padding(.vertical, 16).background(
+            .regularMaterial, in: Capsule()
+          )
+          .frame(maxHeight: .infinity, alignment: .top).padding(.top, 80)
+      }
+    }.ignoresSafeArea()
+      .onAppear { store.start() }
+      .onChange(of: phase) { value in
+        store.active = value == .active
+        store.video.suspend(!store.active || store.panel != nil)
+      }
+  }
+  func option(_ text: String, _ icon: String, _ run: @escaping () -> Void) -> some View {
+    Button(action: run) {
+      HStack(spacing: 20) {
+        Image(systemName: icon).frame(width: 46)
+        Text(text).lineLimit(1)
+        Spacer()
+      }.font(.system(size: 32, weight: .medium)).frame(height: 54)
+    }
+  }
+  @ViewBuilder func drawer(_ panel: Panel) -> some View {
+    switch panel {
+    case .home:
+      HStack(spacing: 15) {
+        Image(systemName: "play.fill").foregroundStyle(mintTV)
+        Text("抖音 · 客厅").bold()
+      }.font(.title2).padding(.bottom, 16)
+      if store.clip != nil { option("继续播放", "play") { store.open(nil) } }
+      option("刷新推荐", "arrow.clockwise") { store.reset() }
+      option("关注动态", "person.2") {
+        if store.logged { store.reset("following", title: "关注") } else { store.open(.account) }
+      }
+      option("搜索视频", "magnifyingglass") { store.open(store.logged ? .search : .account) }
+      option(store.logged ? "管理账号" : "扫码登录", "person.crop.circle") { store.open(.account) }
+      Spacer()
+      VStack(alignment: .leading, spacing: 12) {
+        Text("上滑上一条　下滑下一条")
+        Text("左滑看作者　右滑看评论")
+        Text("点按播放或暂停　长按打开互动菜单")
+      }.font(.system(size: 25)).foregroundStyle(.secondary)
+    case .author:
+      if let x = store.clip {
+        HStack(spacing: 22) {
+          AsyncImage(url: URL(string: x.Avatar)) { image in
+            image.resizable().scaledToFill()
+          } placeholder: {
+            Image(systemName: "person.fill").font(.title)
+          }
+          .frame(width: 108, height: 108).clipShape(Circle())
+          Text("@" + x.Author).font(.title3.bold()).lineLimit(2)
+        }
+        if let p = store.profile {
+          Text(
+            "粉丝 " + count(p.followers) + "   ·   获赞 " + count(p.likes) + "   ·   作品 "
+              + count(p.works)
+          ).font(.system(size: 26)).foregroundStyle(mintTV)
+          if !p.description.isEmpty { Text(p.description).font(.system(size: 26)).lineLimit(4) }
+        } else {
+          Text(store.profileStatus).foregroundStyle(.secondary).font(.system(size: 26))
+        }
+        option("浏览作者作品", "play.square.stack") {
+          store.reset("author", title: "@" + x.Author, author: x.Sec)
+        }
+        option(x.Followed ? "取消关注" : "关注作者", "person.badge.plus") {
+          store.interact("follow", !x.Followed)
+        }
+        option("返回视频", "arrow.uturn.backward") { store.open(nil) }
+      }
+    case .actions:
+      if let x = store.clip {
+        Text("@" + x.Author).font(.title3.bold()).lineLimit(1)
+        Text(x.Title).lineLimit(3).font(.system(size: 27)).foregroundStyle(.secondary)
+        option(x.Liked ? "取消点赞" : "点赞", x.Liked ? "heart.fill" : "heart") {
+          store.interact("like", !x.Liked)
+        }
+        option(x.Saved ? "取消收藏" : "收藏", x.Saved ? "star.fill" : "star") {
+          store.interact("save", !x.Saved)
+        }
+        option(x.Followed ? "取消关注" : "关注作者", "person.badge.plus") {
+          store.interact("follow", !x.Followed)
+        }
+        option("返回播放", "play") { store.open(nil) }
+        if store.working { ProgressView() }
+      }
+    case .comments:
+      Text("评论  " + count(store.clip?.Comments ?? 0)).font(.title2.bold())
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 14) {
+          ForEach(store.comments.indices, id: \.self) { i in
+            let c = store.comments[i]
+            VStack(alignment: .leading, spacing: 8) {
+              HStack {
+                Text(c.name).lineLimit(1)
+                Spacer()
+                Image(systemName: "heart")
+                Text(count(c.likes))
+              }.font(.system(size: 23)).foregroundStyle(mintTV)
+              Text(c.text).font(.system(size: 29)).fixedSize(horizontal: false, vertical: true)
+            }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
+              .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 16)).focusable()
+          }
+          if !store.commentStatus.isEmpty { Text(store.commentStatus).font(.system(size: 26)) }
+          if store.hasComments { option("更多评论", "chevron.down") { store.loadComments() } }
+        }.padding(22)
+      }
+      option("返回视频", "arrow.uturn.backward") { store.open(nil) }
+    case .account:
+      Text("抖音账号").font(.title2.bold())
+      if store.logged {
+        Text("当前设备已登录").foregroundStyle(mintTV)
+        option("返回首页", "house") { store.open(.home) }
+        option("退出登录", "rectangle.portrait.and.arrow.right") { store.logout() }
+      } else {
+        if let qr = store.qr {
+          Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
+            .frame(width: 350, height: 350).padding(24).background(Color.white).cornerRadius(20)
+        }
+        Text(store.accountText).font(.system(size: 28))
+        option("刷新二维码", "arrow.clockwise") { store.login() }
+        option("返回首页", "house") { store.open(.home) }
+      }
+    case .search:
+      Text("搜索视频").font(.title2.bold())
+      TextField("输入关键词", text: $term).onSubmit { search() }
+      option("搜索", "magnifyingglass") { search() }
+      option("返回首页", "house") { store.open(.home) }
+      if !store.logged { Text("部分搜索需要先登录抖音").font(.system(size: 26)).foregroundStyle(.secondary) }
+    }
+  }
+  func search() {
+    let q = term.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !q.isEmpty { store.reset("search", title: q, keyword: q) }
+  }
+}
+
+struct Playback: View {
+  @ObservedObject var video: PlayerController
+  let cover: String?
+  var body: some View {
+    ZStack {
+      PlayerHostView(player: video.player)
+      if video.waiting && video.progress == 0, let cover, let url = URL(string: cover) {
+        AsyncImage(url: url) { phase in
+          if let image = phase.image { image.resizable().scaledToFit().opacity(0.74) }
+        }.id(cover)
+      }
+      #if targetEnvironment(simulator)
+        if video.progress > 0 && !video.waiting {
+          Text("播放中").font(.system(size: 22)).frame(maxHeight: .infinity, alignment: .top).padding(
+            .top, 64
+          ).accessibilityIdentifier("position")
+        }
+      #endif
+      if video.failed {
+        Text("视频加载失败，按中央键重试或下滑切换").padding(24).background(.ultraThinMaterial, in: Capsule())
+      } else if video.paused {
+        Image(systemName: "play.fill").accessibilityIdentifier("paused").font(.system(size: 72))
+          .padding(42).background(.black.opacity(0.48), in: Circle())
+      } else if video.waiting {
+        ProgressView()
+      }
+      GeometryReader { g in
+        ZStack(alignment: .leading) {
+          Rectangle().fill(.white.opacity(0.16))
+          Rectangle().fill(mintTV).frame(width: g.size.width * video.progress)
+        }.frame(height: 4).frame(maxHeight: .infinity, alignment: .bottom)
+      }
+    }
+  }
+}
+struct Metadata: View {
+  @EnvironmentObject var store: Store
+  let x: Clip
+  var body: some View {
+    ZStack {
+      VStack(spacing: 0) {
+        LinearGradient(colors: [.black.opacity(0.42), .clear], startPoint: .top, endPoint: .bottom)
+          .frame(height: 150)
+        Spacer()
+        LinearGradient(colors: [.clear, .black.opacity(0.73)], startPoint: .top, endPoint: .bottom)
+          .frame(height: 270)
+      }
+      VStack(alignment: .leading, spacing: 13) {
+        HStack(spacing: 12) {
+          Capsule().fill(mintTV).frame(width: 6, height: 28)
+          Text(store.heading).font(.system(size: 31, weight: .semibold)).lineLimit(1)
+          Spacer()
+          if store.hint { Text("上下滑动切换视频   ·   返回键打开首页").font(.system(size: 25)) }
+        }
+        Spacer()
+        HStack(alignment: .bottom) {
+          VStack(alignment: .leading, spacing: 12) {
+            Text("@" + x.Author).accessibilityIdentifier("clip").accessibilityValue(x.id).font(
+              .system(size: 35, weight: .bold)
+            ).lineLimit(1)
+            if !x.Title.isEmpty {
+              Text(x.Title).font(.system(size: 28)).lineLimit(2).frame(
+                maxWidth: 1070, alignment: .leading)
+            }
+          }
+          Spacer()
+          HStack(spacing: 24) {
+            Label(count(x.Likes), systemImage: x.Liked ? "heart.fill" : "heart")
+            Label(count(x.Comments), systemImage: "bubble.right")
+          }.font(.system(size: 27, weight: .medium))
+        }
+      }.padding(.horizontal, 82).padding(.vertical, 57).shadow(color: .black, radius: 5)
+    }.allowsHitTesting(false)
+  }
+}

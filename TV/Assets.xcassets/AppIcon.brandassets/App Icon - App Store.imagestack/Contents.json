@@ -1,0 +1,20 @@
+{
+  "layers": [
+    {
+      "name": "Front",
+      "filename": "Front.imagestacklayer"
+    },
+    {
+      "name": "Middle",
+      "filename": "Middle.imagestacklayer"
+    },
+    {
+      "name": "Back",
+      "filename": "Back.imagestacklayer"
+    }
+  ],
+  "info": {
+    "version": 1,
+    "author": "DouyinRemoteTV"
+  }
+}
