@@ -399,16 +399,20 @@ final class Store: ObservableObject {
         canCheckLogin = false
         var delay = 0
         var limits = 0
+        var pendingChecks = 0
+        let hardStop = deadline.addingTimeInterval(120)
         var finishBy: Date?
         var consecutiveFailures = 0
-        while Date() < (finishBy ?? deadline) {
+        while Date() < min(finishBy ?? deadline, hardStop) {
           let due = Date().addingTimeInterval(TimeInterval(delay))
+          if due > hardStop { break }
           if account == .waiting && due >= deadline {
             try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
             qr = nil
           }
           try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
           try Task.checkCancellation()
+          guard Date() < hardStop else { break }
           let state = try await api.call("poll")
           // A confirmation already in flight can succeed while the drawer closes.
           if state.logged {
@@ -420,11 +424,23 @@ final class Store: ObservableObject {
             limits += 1
             delay = max(state.retryAfter ?? 20, limits == 1 ? 20 : 40)
             if limits > 2 || delay > 60 {
-              throw CoreError.transport("抖音暂时限制登录查询（7），请稍后再试")
+              throw CoreError.transport("抖音暂时限制登录查询（" + (state.reason ?? "7") + "），请稍后再试")
             }
             finishBy = max(
               finishBy ?? deadline, Date().addingTimeInterval(TimeInterval(delay + 5)))
             accountText = "抖音提示查询频繁，将在" + String(delay) + "秒后核对。已确认的用户无需再扫码。"
+            continue
+          }
+          if state.status == "pending" {
+            pendingChecks += 1
+            qr = nil
+            delay = max(state.retryAfter ?? 0, pendingChecks == 1 ? 3 : 8)
+            guard pendingChecks <= 2, delay <= 60 else {
+              throw CoreError.transport("抖音未返回可用的登录信息（2156），请稍后再试或先看游客推荐")
+            }
+            finishBy = max(
+              finishBy ?? deadline, Date().addingTimeInterval(TimeInterval(delay + 5)))
+            accountText = "电视尚未收到登录信息（2156），将继续核对（" + String(pendingChecks) + "/2）。无需重复扫码。"
             continue
           }
           delay = 12
@@ -433,9 +449,11 @@ final class Store: ObservableObject {
           }
           if state.status == "retry" {
             consecutiveFailures += 1
-            if consecutiveFailures >= 3 {
+            delay = max(delay, state.retryAfter ?? 0)
+            if consecutiveFailures >= 3 || delay > 60 {
               throw CoreError.transport("无法连接抖音，未能确认登录。请检查网络后重试")
             }
+            accountText = "暂时无法连接登录服务，将自动重试，无需重复扫码"
             continue
           }
           consecutiveFailures = 0
@@ -457,6 +475,9 @@ final class Store: ObservableObject {
             accountText = "抖音要求安全验证，请查看手机上的提示"
           default: break
           }
+        }
+        if pendingChecks > 0 && account == .waiting {
+          throw CoreError.transport("抖音未返回可用的登录信息（2156），请稍后再试或先看游客推荐")
         }
         switch account {
         case .confirmed: throw CoreError.transport("手机已确认，但电视未收到登录信息，请重新扫码")

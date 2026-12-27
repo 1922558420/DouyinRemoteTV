@@ -99,10 +99,19 @@ func (c *Client) login(poll bool) (obj, error) {
 	}
 	var location string
 	b, e := c.request(host+path+"?"+q+"&a_bogus="+url.QueryEscape(webSign(q, body)), body, typ, host+"/", ua, h, &location)
-	if c.logged() {
-		return c.loginReady()
-	}
 	if e != nil {
+		if c.logged() {
+			return c.loginReady()
+		}
+		var failure *responseError
+		if poll && errors.As(e, &failure) {
+			switch failure.status {
+			case 429:
+				return obj{"status": "slow", "retryAfter": max(20, failure.retryAfter), "reason": "429"}, nil
+			case 408, 500, 502, 503, 504:
+				return obj{"status": "retry", "retryAfter": max(12, failure.retryAfter)}, nil
+			}
+		}
 		if poll && errors.Is(e, errNetwork) {
 			return obj{"status": "retry"}, nil
 		}
@@ -110,6 +119,9 @@ func (c *Client) login(poll bool) (obj, error) {
 	}
 	o, _ := decode(b)
 	if o == nil && location == "" {
+		if c.logged() {
+			return c.loginReady()
+		}
 		if poll {
 			return obj{"status": "retry"}, nil
 		}
@@ -150,10 +162,10 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 		for hop := 0; hop < 6; hop++ {
 			var next string
 			_, err = c.request(u.String(), "", "", host+"/", ua, map[string]string{"Accept": "text/html,application/xhtml+xml"}, &next)
-			if c.logged() {
-				return c.loginReady()
-			}
 			if err != nil {
+				if c.logged() {
+					return c.loginReady()
+				}
 				return nil, errors.New("手机已确认，电视连接登录服务失败，请重试")
 			}
 			if next == "" {
@@ -166,6 +178,13 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 		}
 		status = "confirmed"
 	}
+	if c.logged() {
+		return c.loginReady()
+	}
+	if poll && (status == "4" || status == "5" || status == "expired" || status == "cancelled" || status == "canceled" || status == "refused") {
+		c.token = ""
+		return nil, errors.New("二维码已过期或登录已取消，请重新扫码")
+	}
 	if poll && code == 7 {
 		return obj{"status": "slow", "retryAfter": max(10, num(field("retry_time", "retry_after")))}, nil
 	}
@@ -173,9 +192,6 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 		return obj{"status": "verify"}, nil
 	}
 	switch status {
-	case "4", "5", "expired", "cancelled", "canceled", "refused":
-		c.token = ""
-		return nil, errors.New("二维码已过期或登录已取消，请重新扫码")
 	case "3", "confirm", "confirmed":
 		// Some confirmations only establish the web session on the next home request.
 		c.fetch(host+"/", "", "", host+"/", ua, map[string]string{"Accept": "text/html,application/xhtml+xml"})
@@ -187,18 +203,33 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 		return obj{"status": "scanned"}, nil
 	}
 	if code == 2156 {
-		detail := field("description", "error_description", "message")
-		if poll && strings.Contains(detail, "验证") && !strings.Contains(detail, "失败") && !strings.Contains(detail, "过期") && !strings.Contains(detail, "失效") {
-			return obj{"status": "verify"}, nil
+		detail := strings.ToLower(field("description", "error_description", "error_msg", "message"))
+		contains := func(words ...string) bool {
+			for _, word := range words {
+				if strings.Contains(detail, word) {
+					return true
+				}
+			}
+			return false
 		}
-		c.token = ""
 		switch {
-		case strings.Contains(detail, "过期") || strings.Contains(detail, "失效"):
+		case contains("过期", "失效", "expired"):
+			c.token = ""
 			return nil, errors.New("二维码已失效（2156），请重新扫码或先看游客推荐")
-		case strings.Contains(detail, "验证"):
-			return nil, errors.New("抖音要求额外验证（2156），请查看手机提示")
+		case contains("取消", "拒绝", "失败", "禁止", "风险", "异常", "invalid", "cancel", "denied", "refused", "failed", "blocked"):
+			c.token = ""
+			return nil, errors.New("扫码登录未完成（2156），请查看手机提示或先看游客推荐")
+		case poll && contains("验证", "verify"):
+			return obj{"status": "verify"}, nil
+		case poll && contains("频繁", "太快", "限流", "too many", "rate limit"):
+			return obj{"status": "slow", "reason": "2156", "retryAfter": max(20, num(field("retry_time", "retry_after")))}, nil
+		case poll && c.token != "":
+			// No explicit refusal, expiry or session. Preserve this QR only for
+			// a bounded follow-up in the UI, never treat this as authentication.
+			return obj{"status": "pending", "reason": "2156", "retryAfter": max(3, num(field("retry_time", "retry_after")))}, nil
 		default:
-			return nil, errors.New("扫码登录未完成（2156），可先看游客推荐，稍后再登录")
+			c.token = ""
+			return nil, errors.New("扫码登录未完成（2156），请稍后再试")
 		}
 	}
 	if code != 0 {

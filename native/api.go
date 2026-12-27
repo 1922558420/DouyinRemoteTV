@@ -76,6 +76,13 @@ func (c *Client) fetch(addr, body, typ, refer, agent string, headers map[string]
 	return c.request(addr, body, typ, refer, agent, headers, nil)
 }
 
+type responseError struct {
+	status     int
+	retryAfter int
+}
+
+func (e *responseError) Error() string { return fmt.Sprintf("请求失败 HTTP %d", e.status) }
+
 // A QR confirmation may arrive as an HTTP redirect. Do not forward the
 // passport request headers or POST data to the redirect destination.
 func (c *Client) request(addr, body, typ, refer, agent string, headers map[string]string, location *string) ([]byte, error) {
@@ -120,7 +127,12 @@ func (c *Client) request(addr, body, typ, refer, agent string, headers map[strin
 		}
 	}
 	if resp.StatusCode != 200 && (location == nil || *location == "") {
-		return nil, fmt.Errorf("请求失败 HTTP %d", resp.StatusCode)
+		raw := resp.Header.Get("Retry-After")
+		delay := num(raw)
+		if when, err := http.ParseTime(raw); err == nil {
+			delay = int(time.Until(when).Seconds()) + 1
+		}
+		return nil, &responseError{resp.StatusCode, max(0, delay)}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {

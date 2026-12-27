@@ -147,3 +147,71 @@ func TestQRExpiry(t *testing.T) {
 		t.Fatal("expiry ignored")
 	}
 }
+
+func TestPending2156AndMultiHopSession(t *testing.T) {
+	c := New()
+	c.token = "demo"
+	polls := 0
+	c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+		reply := loginReply(r, "")
+		switch r.URL.Path {
+		case "/passport/web/check_qrconnect/":
+			if r.FormValue("token") != "demo" {
+				t.Fatal("lost original QR")
+			}
+			polls++
+			if polls == 1 {
+				return loginReply(r, `{"data":{"error_code":2156,"description":"系统繁忙","retry_after":14}}`), nil
+			}
+			reply.StatusCode = 302
+			reply.Header.Set("Location", "/hop")
+			reply.Header.Set("Set-Cookie", "sessionid=partial; Path=/; Secure")
+		case "/hop":
+			if r.Method != "GET" || c.cookie("sessionid") != "partial" {
+				t.Fatal("incomplete first hop")
+			}
+			reply.StatusCode = 302
+			reply.Header.Set("Location", "/finish")
+			reply.Header.Set("Set-Cookie", "sessionid=middle; Path=/; Secure")
+		case "/finish":
+			reply.Header.Set("Set-Cookie", "sessionid=complete; Path=/; Secure")
+		default:
+			t.Fatal("unexpected request")
+		}
+		return reply, nil
+	})
+	first, err := c.login(true)
+	if err != nil || first["status"] != "pending" || first["retryAfter"] != 14 || c.logged() || c.session() != "" {
+		t.Fatal("ambiguous 2156 advanced session")
+	}
+	if _, err = c.login(true); err != nil || c.cookie("sessionid") != "complete" || c.token != "" {
+		t.Fatal("missed final session")
+	}
+}
+
+func TestQRRejectAndCooldown(t *testing.T) {
+	for _, desc := range []string{"已拒绝", "二维码失效", "验证失败", "用户取消", "设备风险", "expired"} {
+		c := New()
+		c.token = "demo"
+		if _, err := c.loginResponse(obj{"data": obj{"error_code": 2156, "description": desc}}, "", true); err == nil || c.token != "" || c.logged() {
+			t.Fatal("refusal should end this attempt", desc)
+		}
+	}
+	for _, tc := range []struct {
+		code  int
+		phase string
+	}{{429, "slow"}, {503, "retry"}, {502, "retry"}} {
+		c := New()
+		c.token = "demo"
+		c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+			reply := loginReply(r, "")
+			reply.StatusCode = tc.code
+			reply.Header.Set("Retry-After", "47")
+			return reply, nil
+		})
+		res, err := c.login(true)
+		if err != nil || res["status"] != tc.phase || res["retryAfter"] != 47 || c.token != "demo" || c.logged() {
+			t.Fatal("cooldown ignored", tc.code)
+		}
+	}
+}

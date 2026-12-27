@@ -96,10 +96,10 @@ func TestFeedExplicitFailure(t *testing.T) {
 	}
 }
 
-func TestLogin2156(t *testing.T) {
+func TestLogin2156Expired(t *testing.T) {
 	c := New()
 	c.token = "pending"
-	_, err := c.loginResponse(obj{"data": obj{"error_code": 2156}}, "", true)
+	_, err := c.loginResponse(obj{"data": obj{"error_code": 2156, "description": "二维码已过期"}}, "", true)
 	if err == nil || !strings.Contains(err.Error(), "2156") || c.token != "" || c.logged() {
 		t.Fatal("login state not cleared")
 	}
