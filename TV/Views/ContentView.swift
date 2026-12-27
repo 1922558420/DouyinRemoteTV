@@ -16,6 +16,12 @@ struct ContentView: View {
   @AppStorage("cleanScreen") private var cleanScreen = false
   var body: some View {
     ZStack {
+      if let source = store.browser {
+        WebsiteSurface(surface: source.surface)
+          .id(ObjectIdentifier(source))
+          .allowsHitTesting(false).accessibilityHidden(true)
+          .zIndex(store.panel == .webLogin ? 2 : -1)
+      }
       Color.black
       Playback(video: store.video, cover: store.clip?.Cover, cleanScreen: cleanScreen)
       if let x = store.clip {
@@ -33,7 +39,17 @@ struct ContentView: View {
           }
         }
       }
-      if let panel = store.panel {
+      if store.panel == .webLogin {
+        VStack {
+          Spacer()
+          HStack(spacing: 32) {
+            Text(store.webText).font(.system(size: 30))
+            Spacer()
+            Button("进入推荐") { store.startWebFeed() }
+            Button("返回") { store.leaveWebsite() }
+          }.padding(.horizontal, 72).padding(.vertical, 36).background(deep)
+        }.zIndex(3).onExitCommand { store.leaveWebsite() }
+      } else if let panel = store.panel {
         HStack(spacing: 0) {
           Color.black.opacity(0.44)
           VStack(alignment: .leading, spacing: 27) { drawer(panel) }
@@ -44,13 +60,18 @@ struct ContentView: View {
             .id(panel)
         }
         .onExitCommand {
-          if panel == .search || panel == .account { store.open(.home) } else { store.open(nil) }
+          if panel == .search || panel == .account || panel == .web {
+            store.open(.home)
+          } else {
+            store.open(nil)
+          }
         }
       } else {
         RemoteView(send: store.remote)
       }
-      if !store.message.isEmpty && (!cleanScreen || store.panel != nil || store.clip == nil) {
-        Text(store.message).font(.system(size: 30, weight: .medium))
+      let notice = store.message.isEmpty && store.pending ? "正在加载下一条…" : store.message
+      if !notice.isEmpty && (!cleanScreen || store.panel != nil || store.clip == nil) {
+        Text(notice).font(.system(size: 30, weight: .medium))
           .padding(.horizontal, 36).padding(.vertical, 16).background(
             .regularMaterial, in: Capsule()
           )
@@ -80,13 +101,16 @@ struct ContentView: View {
         Text("抖音 · 客厅").bold()
       }.font(.title2).padding(.bottom, 16)
       if store.clip != nil { option("继续播放", "play") { store.open(nil) } }
-      option("刷新推荐", "arrow.clockwise") { store.reset() }
+      option("刷新推荐", "arrow.clockwise") { store.refreshHome() }
       option("关注动态", "person.2") {
         if store.logged { store.reset("following", title: "关注") } else { store.open(.account) }
       }
       option("搜索视频", "magnifyingglass") { store.open(store.logged ? .search : .account) }
-      option(store.accountLabel, "person.crop.circle") { store.open(.account) }
-      if store.logged || store.clip == nil {
+      option(
+        store.prefersWeb ? "原生账号 · " + store.accountLabel : store.accountLabel, "person.crop.circle"
+      ) { store.open(.account) }
+      option(store.prefersWeb ? "网页推荐 · 管理" : "网页登录 · 推荐", "globe") { store.open(.web) }
+      if store.logged || store.clip == nil || store.mode == "web" {
         option("游客推荐", "play.rectangle") { store.watchGuest() }
       }
       Spacer()
@@ -104,7 +128,7 @@ struct ContentView: View {
             Image(systemName: "person.fill").font(.title)
           }
           .frame(width: 108, height: 108).clipShape(Circle())
-          Text("@" + x.Author).font(.title3.bold()).lineLimit(2)
+          Text(x.Author.isEmpty ? "抖音" : "@" + x.Author).font(.title3.bold()).lineLimit(2)
         }
         if let p = store.profile {
           Text(
@@ -125,7 +149,7 @@ struct ContentView: View {
       }
     case .actions:
       if let x = store.clip {
-        Text("@" + x.Author).font(.title3.bold()).lineLimit(1)
+        Text(x.Author.isEmpty ? "抖音" : "@" + x.Author).font(.title3.bold()).lineLimit(1)
         Text(x.Title).lineLimit(3).font(.system(size: 27)).foregroundStyle(.secondary)
         option(cleanScreen ? "退出清屏" : "清屏", cleanScreen ? "eye" : "eye.slash") {
           cleanScreen.toggle()
@@ -165,6 +189,17 @@ struct ContentView: View {
         }.padding(22)
       }
       option("返回视频", "arrow.uturn.backward") { store.open(nil) }
+    case .webLogin: EmptyView()
+    case .web:
+      Text("网页登录").font(.title2.bold())
+      if store.prefersWeb { Text(store.webState).font(.system(size: 28)).foregroundColor(mintTV) }
+      Text("仅在登录时显示抖音官网。视频仍由原生播放器播放，账号信息保存在本机浏览器中。网页与原生账号互相独立。")
+        .font(.system(size: 27)).fixedSize(horizontal: false, vertical: true)
+      option("打开抖音官方登录页", "qrcode") { store.openWebsite() }.disabled(store.working)
+      option("使用网页推荐", "play.rectangle") { store.startWebFeed() }.disabled(store.working)
+      option("切回原生推荐", "arrow.uturn.left") { store.nativeFeed() }
+      option("清除网页登录数据", "trash") { store.clearWebsite() }.disabled(store.working)
+      option("返回首页", "house") { store.open(.home) }
     case .account:
       Text("抖音账号").font(.title2.bold())
       if let qr = store.qr {
@@ -198,6 +233,7 @@ struct ContentView: View {
           option("先看游客推荐", "play.rectangle") { store.watchGuest() }
             .focused($guestFocused)
             .onAppear { guestFocused = true }
+          option("改用网页登录", "globe") { store.open(.web) }
           option("重新扫码", "arrow.clockwise") { store.login() }
         }
         option("返回首页", "house") { store.open(.home) }
@@ -285,9 +321,10 @@ struct Metadata: View {
         Spacer()
         HStack(alignment: .bottom) {
           VStack(alignment: .leading, spacing: 12) {
-            Text("@" + x.Author).accessibilityIdentifier("clip").accessibilityValue(x.id).font(
-              .system(size: 35, weight: .bold)
-            ).lineLimit(1)
+            Text(x.Author.isEmpty ? "抖音" : "@" + x.Author).accessibilityIdentifier("clip")
+              .accessibilityValue(x.id).font(
+                .system(size: 35, weight: .bold)
+              ).lineLimit(1)
             if !x.Title.isEmpty {
               Text(x.Title).font(.system(size: 28)).lineLimit(2).frame(
                 maxWidth: 1070, alignment: .leading)

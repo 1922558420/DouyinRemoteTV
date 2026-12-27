@@ -167,6 +167,7 @@ final class PlayerController: ObservableObject {
       var lastTime = 0.0
       var alternative: AVPlayer?
       var alternateIndex = index + 1
+      var alternateStart = 0
       defer {
         alternative?.pause()
         alternative?.replaceCurrentItem(with: nil)
@@ -203,8 +204,10 @@ final class PlayerController: ObservableObject {
           continue
         }
         let broken = p.currentItem?.status == .failed || p.status == .failed
-        // Bound the entire recovery, including alternate URLs, to 12 seconds of active time.
-        if self.stalledTicks >= 48 || (broken && alternateIndex >= clip.URLs.count) {
+        // Allow more time for a mid-video stall than an initial load. Never
+        // reset this budget just because another URL for the same clip starts.
+        let limit = self.progress > 0 ? 48 : 36
+        if self.stalledTicks >= limit || (broken && alternateIndex >= clip.URLs.count) {
           p.pause()
           self.queue[clip.id] = nil
           self.waiting = false
@@ -213,8 +216,11 @@ final class PlayerController: ObservableObject {
           self.unavailable?(clip.id)
           return
         }
-        if p.currentItem?.status == .readyToPlay, stalled == 4,
-          (p.currentItem?.loadedTimeRanges.first?.timeRangeValue.duration.seconds ?? 0) > 0.7
+        if let item = p.currentItem, item.status == .readyToPlay, stalled.isMultiple(of: 4),
+          item.loadedTimeRanges.contains(where: {
+            let range = $0.timeRangeValue
+            return range.start.seconds <= elapsed + 0.05 && range.end.seconds - elapsed > 0.7
+          })
         {
           p.playImmediately(atRate: 1)
         }
@@ -222,12 +228,22 @@ final class PlayerController: ObservableObject {
           alternative = nil
           alternateIndex += 1
         }
-        if (stalled >= 7 || broken) && alternative == nil && alternateIndex < clip.URLs.count {
+        // Keep the primary request alive until another address is usable.
+        // If a backup also hangs, try the next one without tearing down the layer.
+        if let a = alternative, !broken, a.currentItem?.status != .readyToPlay,
+          stalled - alternateStart >= 12, alternateIndex + 1 < clip.URLs.count
+        {
+          a.replaceCurrentItem(with: nil)
+          alternative = nil
+          alternateIndex += 1
+        }
+        if (stalled >= 5 || broken) && alternative == nil && alternateIndex < clip.URLs.count {
           let a = self.make(clip, alternateIndex)
           a.currentItem?.preferredForwardBufferDuration = 2
           alternative = a
+          alternateStart = stalled
         }
-        if let a = alternative, a.currentItem?.status == .readyToPlay || broken || stalled >= 16 {
+        if let a = alternative, a.currentItem?.status == .readyToPlay || broken {
           p.pause()
           if self.hasFrame && elapsed.isFinite && elapsed > 1 {
             a.seek(to: p.currentTime(), completionHandler: { _ in })

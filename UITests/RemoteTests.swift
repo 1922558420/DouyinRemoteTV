@@ -11,7 +11,7 @@ final class RemoteTests: XCTestCase {
 
   func testPlaybackAndNavigation() {
     let app = XCUIApplication()
-    app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-recommendations.useWeb", "NO"]
     app.launch()
     let remote = XCUIRemote.shared
     let clip = app.staticTexts["clip"]
@@ -82,17 +82,26 @@ final class RemoteTests: XCTestCase {
     XCTAssertTrue(app.buttons["未登录 · 扫码登录"].exists)
     remote.press(.menu)
     sleep(1)
-    remote.press(.down)
-    sleep(1)
-    XCTAssertNotEqual(first, clip.value as? String)
+    // While another page is loading the outgoing clip can still be playing.
+    // Require a different ID and actual playback, then check the full seen set.
+    func nextPlayingClip() -> String? {
+      guard let old = clip.value as? String else { return nil }
+      remote.press(.down)
+      let deadline = Date().addingTimeInterval(30)
+      while Date() < deadline {
+        usleep(400000)
+        if clip.exists, let id = clip.value as? String, !id.isEmpty, id != old,
+          play.exists, clip.value as? String == id
+        {
+          return id
+        }
+      }
+      return nil
+    }
     // Cross a typical page boundary and check actual playback, not just feed metadata.
     var ids = Set([first ?? ""])
     for i in 1...17 {
-      if i != 1 {
-        remote.press(.down)
-        sleep(1)
-      }
-      guard play.waitForExistence(timeout: 30), let current = clip.value as? String else {
+      guard let current = nextPlayingClip() else {
         XCTFail("Playback did not start at index \(i)")
         break
       }
@@ -105,12 +114,53 @@ final class RemoteTests: XCTestCase {
     guard let fresh = clip.value as? String else { return XCTFail("No clip on relaunch") }
     XCTAssertFalse(ids.contains(fresh), "First clip was already watched")
     print("Relaunch showed an unseen video")
-    for _ in 0..<4 {
-      ids.insert(clip.value as? String ?? "")
-      remote.press(.down)
-      sleep(1)
-      XCTAssertTrue(play.waitForExistence(timeout: 30))
-      XCTAssertFalse(ids.contains(clip.value as? String ?? ""), "Repeated after relaunch")
+    ids.insert(fresh)
+    for i in 1...4 {
+      guard let current = nextPlayingClip() else {
+        return XCTFail("No new playback after relaunch")
+      }
+      XCTAssertTrue(ids.insert(current).inserted, "Repeated after relaunch")
+      print("Playback after relaunch", i + 1)
     }
+  }
+}
+
+@MainActor
+final class WebFeedTests: XCTestCase {
+  func testNativeWebRecommendations() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-recommendations.useWeb", "YES"]
+    app.launch()
+    let remote = XCUIRemote.shared
+    let clip = app.staticTexts["clip"]
+    let position = app.staticTexts["position"]
+    var seen = Set<String>()
+    for i in 0..<10 {
+      if i > 0 { remote.press(.down) }
+      let end = Date().addingTimeInterval(i == 0 ? 96 : 39)
+      var advanced = false
+      while Date() < end {
+        if clip.exists, position.exists, let id = clip.value as? String, !seen.contains(id) {
+          XCTAssertTrue(app.staticTexts["网页推荐"].exists, "Guest fallback is not a web feed")
+          seen.insert(id)
+          print("Web source, native playback", i + 1)
+          advanced = true
+          break
+        }
+        usleep(650000)
+      }
+      XCTAssertTrue(advanced, "No new playable web recommendation")
+      if i == 0 {
+        remote.press(.select)
+        XCTAssertTrue(app.images["paused"].waitForExistence(timeout: 4))
+        remote.press(.select)
+      }
+    }
+    remote.press(.up)
+    XCTAssertTrue(position.waitForExistence(timeout: 18))
+    remote.press(.menu)
+    XCTAssertTrue(app.buttons["网页推荐 · 管理"].waitForExistence(timeout: 5))
+    app.terminate()
   }
 }

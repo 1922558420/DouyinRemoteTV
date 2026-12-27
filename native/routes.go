@@ -8,6 +8,7 @@ import (
 )
 
 type Request struct {
+	WebItems                                         []any
 	Op, Query, ID, Sec, UID, Cursor, Recent, Session string
 	Page, Attempt                                    int
 	Enable                                           bool
@@ -71,6 +72,27 @@ func (c *Client) route(r Request) (obj, error) {
 			}
 		}
 		return nil, nil
+	}
+	if r.Op == "web-recs" {
+		if len(r.WebItems) > 40 {
+			return nil, errors.New("网页推荐条目过多")
+		}
+		var rows []*Clip
+		for _, row := range clips(obj{"aweme_list": r.WebItems}) {
+			// No external artwork or arbitrary local destinations from web content.
+			row.Cover, row.Avatar = "", ""
+			safe := row.URLs[:0]
+			for _, raw := range row.URLs {
+				if u, err := url.Parse(raw); err == nil && mediaHost(u) {
+					safe = append(safe, raw)
+				}
+			}
+			row.URLs = safe
+			if len(safe) != 0 {
+				rows = append(rows, row)
+			}
+		}
+		return obj{"clips": rows, "more": true}, nil
 	}
 	if r.Op == "account" {
 		return c.account(), nil

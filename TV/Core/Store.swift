@@ -30,12 +30,109 @@ final class Store: ObservableObject {
   }
   @Published var loading = false
   @Published private(set) var loadingText = "正在加载视频…"
-  private var recommendations: Bool { mode == "feed" || mode == "guest" }
+  private var recommendations: Bool { mode == "feed" || mode == "guest" || mode == "web" }
+  @Published private(set) var browser: WebRecommendations?
+  @Published private(set) var webText = ""
+  @Published private(set) var webState = "网页登录状态待确认"
+  var prefersWeb: Bool { UserDefaults.standard.bool(forKey: WebRecommendations.preference) }
+  func refreshHome(keepPanel: Bool = false) {
+    if prefersWeb { startWebFeed(keepPanel: keepPanel) } else { reset(keepPanel: keepPanel) }
+  }
+  func startWebFeed(keepPanel: Bool = false, returnedFromLogin: Bool = false) {
+    let current = panel == .webLogin ? browser : nil
+    guard let source = current ?? WebRecommendations() else {
+      UserDefaults.standard.set(false, forKey: WebRecommendations.preference)
+      toast("这台设备不支持网页登录，已恢复原生推荐")
+      reset(keepPanel: keepPanel)
+      return
+    }
+    UserDefaults.standard.set(true, forKey: WebRecommendations.preference)
+    if current == nil {
+      browser?.stop()
+      browser = source
+      webState = "网页登录状态待确认"
+    }
+    // Let the official redirect finish in the same view. Starting a second
+    // navigation here can interrupt session setup or discard a loaded feed.
+    if !returnedFromLogin || current == nil { source.start() }
+    reset("web", title: "网页推荐", keepPanel: keepPanel, discard: mode != "web")
+  }
+  func nativeFeed() {
+    UserDefaults.standard.set(false, forKey: WebRecommendations.preference)
+    reset(discard: mode == "web")
+  }
+  func openWebsite() {
+    guard let source = WebRecommendations() else {
+      toast("当前系统不支持内置浏览器，请使用原生推荐")
+      return
+    }
+    feedTask?.cancel()
+    streamID = UUID()
+    loading = false
+    open(.webLogin)
+    browser?.stop()
+    browser = source
+    webText = "正在打开抖音官方登录页…"
+    source.showLogin()
+    webState = "网页登录状态待确认"
+    panelTask = Task {
+      for _ in 0..<150 {
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled, panel == .webLogin else { return }
+        let status = await source.loginStatus()
+        guard !Task.isCancelled, panel == .webLogin else { return }
+        switch status {
+        case "ready":
+          webText = "请用抖音扫码并在手机上确认"
+        case "scanned":
+          webText = "已扫码，请在手机上确认"
+        case "expired": webText = "二维码已过期，请重新打开网页登录"
+        case "returned":
+          webState = "官网已返回，等待核对网页登录"
+          startWebFeed(returnedFromLogin: true)
+          toast("官网已返回，正在获取网页推荐…")
+          return
+        default: break
+        }
+      }
+      if !Task.isCancelled { webText = "等待超时，请返回后重新打开" }
+    }
+  }
+  func leaveWebsite() {
+    open(.web)
+    if prefersWeb {
+      startWebFeed(keepPanel: true)
+    } else if clip == nil {
+      reset(keepPanel: true)
+    } else {
+      browser?.stop()
+      browser = nil
+    }
+  }
+  func clearWebsite() {
+    guard !working else { return }
+    working = true
+    browser?.stop()
+    browser = nil
+    WebRecommendations.history.clear()
+    webState = "已切回原生推荐"
+    UserDefaults.standard.set(false, forKey: WebRecommendations.preference)
+    reset(discard: true)
+    Task {
+      let ok: Bool = await withCheckedContinuation { result in
+        // Load the optional framework even if the browser has not been opened this launch.
+        WebRecommendations()?.stop()
+        BrowserClear { value in result.resume(returning: value) }
+      }
+      working = false
+      toast(ok ? "已清除本机网页登录数据" : "无法清除网页数据，请稍后重试")
+    }
+  }
   func watchGuest() {
-    if !logged && recommendations && (clip != nil || loading) {
+    if !logged && mode != "web" && recommendations && (clip != nil || loading) {
       open(nil)
     } else {
-      reset("guest", title: "游客推荐")
+      reset("guest", title: "游客推荐", discard: mode == "web")
     }
   }
   @Published var message = ""
@@ -64,7 +161,7 @@ final class Store: ObservableObject {
   private var cursor = "0"
   private var empty = 0
   private var more = true
-  private var pending = false
+  @Published private(set) var pending = false
   private var consecutiveSkips = 0
   private var began = false
   private var toastTask, panelTask, feedTask: Task<Void, Never>?
@@ -76,7 +173,8 @@ final class Store: ObservableObject {
       guard let self, self.clip?.id == id else { return }
       self.consecutiveSkips = 0
       guard self.recommendations else { return }
-      FeedHistory(signedIn: self.mode == "feed" && self.logged).remember(id)
+      FeedHistory(signedIn: self.mode == "feed" && self.logged, web: self.mode == "web").remember(
+        id)
     }
     video.unavailable = { [weak self] id in
       guard let self, self.clip?.id == id, self.panel == nil, self.active,
@@ -94,7 +192,7 @@ final class Store: ObservableObject {
       let restored = (try? await api.call("state").logged) == true
       if restored && account == .guest { verifyAccount() }
       if !restored { FeedHistory(signedIn: true).clear() }
-      if clips.isEmpty && !loading { reset(keepPanel: panel != nil) }
+      if clips.isEmpty && !loading && panel != .webLogin { refreshHome(keepPanel: panel != nil) }
     }
   }
   func toast(_ text: String) {
@@ -114,11 +212,16 @@ final class Store: ObservableObject {
     streamID = UUID()
     // Do not tear down playback while a replacement page is still in flight.
     let replacing =
-      !discard && clip != nil && recommendations && (stream == "feed" || stream == "guest")
+      !discard && clip != nil && recommendations && mode != "web"
+      && (stream == "feed" || stream == "guest")
     if !replacing {
       video.clear()
       clips = []
       index = 0
+    }
+    if stream != "web" {
+      browser?.stop()
+      browser = nil
     }
     mode = stream
     heading = title
@@ -138,6 +241,36 @@ final class Store: ObservableObject {
 
   // Wait outside the Go bridge so account and remote commands can run between attempts.
   private func requestPage(_ op: String, _ args: [String: Any]) async throws -> Response {
+    if op == "web" {
+      guard let source = browser else { throw CoreError.transport("请在首页刷新网页推荐") }
+      let result: Response
+      do {
+        result = try await source.next(
+          api: api, excluding: Set(clips.map(\.id)).union(WebRecommendations.history.seen))
+      } catch {
+        try Task.checkCancellation()
+        guard browser === source, clips.isEmpty || pending else { throw error }
+        // Keep web sign-in and the preference for the next explicit refresh.
+        // Don't silently label a public feed as personalized.
+        loadingText = "网页暂时不可用，正在加载游客推荐…"
+        if pending { toast(loadingText) }
+        let fallback = try await requestPage("guest", args)
+        try Task.checkCancellation()
+        // Up or Menu cancels a pending switch while the public feed is loading.
+        guard browser === source, clips.isEmpty || pending else { throw CancellationError() }
+        source.stop()
+        browser = nil
+        mode = "guest"
+        heading = "游客推荐"
+        webState = "暂时使用游客推荐，可刷新重试"
+        toast("网页暂时不可用，已切换到游客推荐")
+        return fallback
+      }
+      let state = await source.accountIndicator()
+      try Task.checkCancellation()
+      if browser === source { webState = state }
+      return result
+    }
     guard op == "feed" || op == "guest" else { return try await api.call(op, args) }
     var reason = "暂时没有新的推荐视频"
     let known = Set(clips.map(\.id))
@@ -176,7 +309,7 @@ final class Store: ObservableObject {
     guard more && !loading else { return }
     let id = streamID
     loading = true
-    loadingText = "正在加载视频…"
+    loadingText = mode == "web" ? "正在加载网页推荐，首次打开可能需要约一分钟…" : "正在加载视频…"
     failure = ""
     let op = mode
     let args: [String: Any] = [
@@ -190,11 +323,13 @@ final class Store: ObservableObject {
         if !res.logged && account == .verified { verifyAccount() }
         var known = Set(clips.map(\.id))
         if recommendations {
-          known.formUnion(FeedHistory(signedIn: mode == "feed" && res.logged).seen)
+          known.formUnion(
+            FeedHistory(signedIn: mode == "feed" && res.logged, web: mode == "web").seen)
         }
         let incoming = (res.clips ?? []).filter { !$0.id.isEmpty && known.insert($0.id).inserted }
         let grew = !incoming.isEmpty
-        if replacing && grew {
+        // Don't allow web items to inherit native account actions on fallback.
+        if grew && (replacing || (op == "web" && mode == "guest")) {
           video.clear()
           clips = []
           index = 0
@@ -258,7 +393,6 @@ final class Store: ObservableObject {
         empty = 0
       }
       pending = clip != nil
-      toast("正在加载下一条")
       load()
     } else {
       toast("已经是第一条")
@@ -273,7 +407,11 @@ final class Store: ObservableObject {
       if clip != nil {
         video.toggle()
       } else if !loading {
-        reset(mode, title: heading, keyword: query, author: sec)
+        if mode == "web" {
+          startWebFeed()
+        } else {
+          reset(mode, title: heading, keyword: query, author: sec)
+        }
       }
     case .up: move(-1)
     case .down:
@@ -356,7 +494,7 @@ final class Store: ObservableObject {
           account = .unknown
           accountText = "已收到登录信息，暂时无法验证账号。请稍后重试。"
         }
-        if refreshFeed { reset(keepPanel: true) }
+        if refreshFeed && panel != .webLogin && !prefersWeb { reset(keepPanel: true) }
       } catch {
         if Task.isCancelled { return }
         account = .unknown
@@ -513,6 +651,10 @@ final class Store: ObservableObject {
   }
   func interact(_ op: String, _ enabled: Bool) {
     guard let x = clip, !working else { return }
+    if mode == "web" {
+      toast("网页推荐仅用于观看，互动请切回原生推荐并登录")
+      return
+    }
     if !logged {
       open(.account)
       return
