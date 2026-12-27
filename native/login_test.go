@@ -84,6 +84,7 @@ func TestLoginCompletion(t *testing.T) {
 func TestAccountVerification(t *testing.T) {
 	for _, tc := range []struct{ passport, profile, want string }{
 		{`{"data":{"error_code":13,"user_id":0}}`, "", "expired"},
+		{`{"data":{"error_code":13}}`, `{"user":{"uid":"123"}}`, "verified"},
 		{`{"message":"error"}`, `{"status_code":0,"data":{"user_info":{"uid":"321","nickname":"demo"}}}`, "verified"},
 		{`{"data":{"user_id":0}}`, "", "unknown"},
 		{"", "", "unknown"},
@@ -109,5 +110,40 @@ func TestPollNetworkFailureKeepsPendingCode(t *testing.T) {
 	result, err := c.login(true)
 	if err != nil || result["status"] != "retry" || c.logged() || c.token != "pending" {
 		t.Fatal("interrupted poll lost QR state")
+	}
+}
+
+func TestScanCooldownAndConfirmation(t *testing.T) {
+	c := New()
+	c.token = "demo"
+	for _, step := range []struct{ body, phase string }{
+		{`{"data":{"status":"scanned"}}`, "scanned"},
+		{`{"data":{"error_code":7,"retry_time":32}}`, "slow"},
+		{`{"data":{"error_code":2156,"description":"请在手机上完成验证"}}`, "verify"},
+		{`{"data":{"account_flow":"verify"}}`, "verify"},
+	} {
+		o, _ := decode([]byte(step.body))
+		res, err := c.loginResponse(o, "", true)
+		if err != nil || res["status"] != step.phase || c.token != "demo" || c.logged() {
+			t.Fatal("lost pending QR state", step.phase)
+		}
+		if step.phase == "slow" && res["retryAfter"] != 32 {
+			t.Fatal("ignored retry delay")
+		}
+	}
+	c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+		resp := loginReply(r, "")
+		resp.Header.Set("Set-Cookie", "sessionid=mock; Path=/; Secure")
+		return resp, nil
+	})
+	if _, err := c.loginResponse(obj{"data": obj{"redirect_url": "/complete"}}, "", true); err != nil || !c.logged() || c.token != "" {
+		t.Fatal("missed delayed callback")
+	}
+}
+func TestQRExpiry(t *testing.T) {
+	c := New()
+	reply, err := c.loginResponse(obj{"data": obj{"token": "demo", "qrcode": "mock", "expire_time": 48}}, "", false)
+	if err != nil || reply["ttl"] != 48 {
+		t.Fatal("expiry ignored")
 	}
 }

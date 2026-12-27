@@ -44,6 +44,12 @@ final class Store: ObservableObject {
   @Published var commentStatus = ""
   @Published var hasComments = false
   @Published var qr: UIImage?
+  @Published private(set) var canCheckLogin = false
+  func checkLoginNow() {
+    guard panel == .account, account == .waiting, canCheckLogin else { return }
+    canCheckLogin = false
+    accountText = "正在核对手机确认结果…"
+  }
   @Published var profile: Profile?
   @Published var profileStatus = ""
   @Published var accountText = ""
@@ -59,25 +65,36 @@ final class Store: ObservableObject {
   private var empty = 0
   private var more = true
   private var pending = false
-  private var lastSkip = -100.0
+  private var consecutiveSkips = 0
   private var began = false
   private var toastTask, panelTask, feedTask: Task<Void, Never>?
   var clip: Clip? { clips.indices.contains(index) ? clips[index] : nil }
   func start() {
     guard !began else { return }
     began = true
+    video.didDisplay = { [weak self] id in
+      guard let self, self.clip?.id == id else { return }
+      self.consecutiveSkips = 0
+      guard self.recommendations else { return }
+      FeedHistory(signedIn: self.mode == "feed" && self.logged).remember(id)
+    }
     video.unavailable = { [weak self] id in
       guard let self, self.clip?.id == id, self.panel == nil, self.active,
-        self.clips.indices.contains(self.index + 1), CACurrentMediaTime() - self.lastSkip > 30
+        self.consecutiveSkips < 2
       else { return }
-      self.lastSkip = CACurrentMediaTime()
-      self.move(1)
-      self.toast("这条暂时无法播放，已切换下一条")
+      self.consecutiveSkips += 1
+      if self.clips.indices.contains(self.index + 1) {
+        self.move(1)
+        self.toast("这条暂时无法播放，已切换下一条")
+      } else if self.recommendations {
+        self.move(1)
+      }
     }
     Task {
       let restored = (try? await api.call("state").logged) == true
-      if clips.isEmpty && !loading { reset(keepPanel: panel != nil) }
       if restored && account == .guest { verifyAccount() }
+      if !restored { FeedHistory(signedIn: true).clear() }
+      if clips.isEmpty && !loading { reset(keepPanel: panel != nil) }
     }
   }
   func toast(_ text: String) {
@@ -112,6 +129,7 @@ final class Store: ObservableObject {
     empty = 0
     more = true
     failure = ""
+    consecutiveSkips = 0
     pending = false
     loading = false
     if replacing && !keepPanel { toast("正在刷新推荐…") }
@@ -134,9 +152,14 @@ final class Store: ObservableObject {
       var params = args
       params["Attempt"] = attempt
       let useGuest = op == "feed" && attempt == 2 && logged
+      let history = FeedHistory(signedIn: op == "feed" && logged && !useGuest)
+      let seen = history.seen
+      params["Page"] = history.nextRefresh()
+      params["Recent"] = seen.suffix(20).joined(separator: ",")
       let response = try await api.call(useGuest ? "guest" : op, params)
       try Task.checkCancellation()
-      if response.clips?.contains(where: { !known.contains($0.id) }) == true {
+      let excluded = known.union(seen)
+      if response.clips?.contains(where: { !excluded.contains($0.id) }) == true {
         if useGuest {
           mode = "guest"
           heading = "游客推荐"
@@ -166,6 +189,9 @@ final class Store: ObservableObject {
         guard streamID == id else { return }
         if !res.logged && account == .verified { verifyAccount() }
         var known = Set(clips.map(\.id))
+        if recommendations {
+          known.formUnion(FeedHistory(signedIn: mode == "feed" && res.logged).seen)
+        }
         let incoming = (res.clips ?? []).filter { !$0.id.isEmpty && known.insert($0.id).inserted }
         let grew = !incoming.isEmpty
         if replacing && grew {
@@ -250,7 +276,9 @@ final class Store: ObservableObject {
         reset(mode, title: heading, keyword: query, author: sec)
       }
     case .up: move(-1)
-    case .down: move(1)
+    case .down:
+      consecutiveSkips = 0
+      move(1)
     case .left:
       if clip != nil { open(.author) } else { toast("作者信息不可用") }
     case .right: if clip != nil { open(.comments) }
@@ -259,6 +287,7 @@ final class Store: ObservableObject {
   func open(_ destination: Panel?) {
     panelTask?.cancel()
     if panel == .account && !logged && account != .failed { account = .guest }
+    canCheckLogin = false
     panel = destination
     if destination != nil { pending = false }
     qr = nil
@@ -315,6 +344,7 @@ final class Store: ObservableObject {
         sessionSaved = result.saved == true
         nickname = result.nickname ?? ""
         if !result.logged {
+          FeedHistory(signedIn: true).clear()
           account = .failed
           accountText = "登录已失效，请重新扫码"
           return
@@ -355,12 +385,30 @@ final class Store: ObservableObject {
         else { throw CoreError.transport("二维码暂不可用，请重试") }
         qr = image
         account = .waiting
-        accountText = "请用抖音 App 扫码登录"
-        let deadline = Date().addingTimeInterval(150)
+        accountText = "用抖音扫码并在手机上确认。电视稍后会自动核对。"
+        let ttl = r.ttl ?? 60
+        let deadline = Date().addingTimeInterval(TimeInterval(ttl))
+        // Defer the first request so it can receive the completed sign-in directly.
+        // Only this first wait can be shortened. A server cooldown is never interrupted.
+        canCheckLogin = true
+        let firstCheck = Date().addingTimeInterval(min(35, Double(ttl) * 0.65))
+        while canCheckLogin && Date() < firstCheck {
+          try await Task.sleep(for: .milliseconds(200))
+        }
+        try Task.checkCancellation()
+        canCheckLogin = false
+        var delay = 0
+        var limits = 0
         var finishBy: Date?
         var consecutiveFailures = 0
         while Date() < (finishBy ?? deadline) {
-          try await Task.sleep(nanoseconds: 2_500_000_000)
+          let due = Date().addingTimeInterval(TimeInterval(delay))
+          if account == .waiting && due >= deadline {
+            try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+            qr = nil
+          }
+          try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
+          try Task.checkCancellation()
           let state = try await api.call("poll")
           // A confirmation already in flight can succeed while the drawer closes.
           if state.logged {
@@ -368,6 +416,21 @@ final class Store: ObservableObject {
             return
           }
           try Task.checkCancellation()
+          if state.status == "slow" {
+            limits += 1
+            delay = max(state.retryAfter ?? 20, limits == 1 ? 20 : 40)
+            if limits > 2 || delay > 60 {
+              throw CoreError.transport("抖音暂时限制登录查询（7），请稍后再试")
+            }
+            finishBy = max(
+              finishBy ?? deadline, Date().addingTimeInterval(TimeInterval(delay + 5)))
+            accountText = "抖音提示查询频繁，将在" + String(delay) + "秒后核对。已确认的用户无需再扫码。"
+            continue
+          }
+          delay = 12
+          if account == .waiting {
+            accountText = "等待抖音返回登录结果，手机已确认后请留在此页"
+          }
           if state.status == "retry" {
             consecutiveFailures += 1
             if consecutiveFailures >= 3 {
@@ -377,17 +440,19 @@ final class Store: ObservableObject {
           }
           consecutiveFailures = 0
           switch state.status {
-          case "scanned" where account == .waiting:
+          case "scanned" where account == .waiting || account == .scanned:
             qr = nil
+            if account == .waiting { finishBy = Date().addingTimeInterval(100) }
             account = .scanned
             accountText = "已扫码，请在手机上确认登录"
           case "confirmed":
             qr = nil
             account = .confirmed
             accountText = "手机已确认，正在接收登录信息…"
-            if finishBy == nil { finishBy = Date().addingTimeInterval(20) }
+            finishBy = min(finishBy ?? Date().addingTimeInterval(30), Date().addingTimeInterval(30))
           case "verify":
             qr = nil
+            if account != .verifying { finishBy = Date().addingTimeInterval(120) }
             account = .verifying
             accountText = "抖音要求安全验证，请查看手机上的提示"
           default: break
@@ -416,6 +481,7 @@ final class Store: ObservableObject {
       do {
         _ = try await api.call("logout")
         accountTask?.cancel()
+        FeedHistory(signedIn: true).clear()
         nickname = ""
         account = .guest
         sessionSaved = false

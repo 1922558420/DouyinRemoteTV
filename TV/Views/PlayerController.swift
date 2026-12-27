@@ -4,7 +4,11 @@ import UIKit
 
 @MainActor
 final class PlayerController: ObservableObject {
-  @Published private(set) var player: AVPlayer?
+  private var player: AVPlayer?
+  @Published private(set) var screen: AVPlayerLayer?
+  @Published private(set) var hasFrame = false
+  var didDisplay: ((String) -> Void)?
+  private var stalledTicks = 0
   @Published var waiting = false
   @Published var failed = false
   @Published var paused = false
@@ -68,7 +72,8 @@ final class PlayerController: ObservableObject {
       let p = queue.removeValue(forKey: id)
       p?.pause()
       p?.cancelPendingPrerolls()
-      p?.replaceCurrentItem(with: nil)
+      // Keep at most one paused outgoing frame until its successor is visible.
+      if p !== player { p?.replaceCurrentItem(with: nil) }
     }
     let first = clips[index]
     if first.id != current?.id {
@@ -77,6 +82,7 @@ final class PlayerController: ObservableObject {
       current = first
       paused = false
       progress = 0
+      stalledTicks = 0
       play(first, 0)
     }
     for clip in wanted.dropFirst() where queue[clip.id] == nil {
@@ -106,6 +112,8 @@ final class PlayerController: ObservableObject {
     }
     queue.removeAll()
     player = nil
+    screen = nil
+    hasFrame = false
     current = nil
     UIApplication.shared.isIdleTimerDisabled = false
     progress = 0
@@ -121,6 +129,7 @@ final class PlayerController: ObservableObject {
   func toggle() {
     if failed, let x = current {
       queue[x.id] = nil
+      stalledTicks = 0
       play(x, 0)
       return
     }
@@ -134,11 +143,13 @@ final class PlayerController: ObservableObject {
     let p = queue[clip.id] ?? make(clip, index)
     queue[clip.id] = p
     p.cancelPendingPrerolls()
-    p.isMuted = false
+    p.isMuted = true
     p.currentItem?.preferredForwardBufferDuration = 6
     routeLabel = clip.URLs[index].hasPrefix("http://127.0.0.1:") ? "本机" : "直连"
     failureReason = ""
     player = p
+    hasFrame = false
+    screen = AVPlayerLayer(player: p)
     waiting = true
     failed = false
     suspend(suspended)
@@ -153,6 +164,7 @@ final class PlayerController: ObservableObject {
     }
     monitor = Task { [weak self, weak p] in
       var stalled = 0
+      var lastTime = 0.0
       var alternative: AVPlayer?
       var alternateIndex = index + 1
       defer {
@@ -166,10 +178,19 @@ final class PlayerController: ObservableObject {
           stalled = 0
           continue
         }
-        let playing = p.timeControlStatus == .playing
-        self.waiting = !playing
         let duration = p.currentItem?.duration.seconds ?? 0
         let elapsed = p.currentTime().seconds
+        let visible = self.screen?.isReadyForDisplay == true
+        if visible && !self.hasFrame {
+          p.isMuted = false
+          self.hasFrame = true
+          self.didDisplay?(clip.id)
+        }
+        let advancing = elapsed.isFinite && abs(elapsed - lastTime) > 0.01
+        lastTime = elapsed
+        let playing = visible && advancing && p.timeControlStatus == .playing
+        self.waiting = !playing
+        self.stalledTicks = playing ? 0 : self.stalledTicks + 1
         if duration.isFinite && duration > 0 && elapsed.isFinite {
           self.progress = min(1, max(0, elapsed / duration))
         }
@@ -182,6 +203,16 @@ final class PlayerController: ObservableObject {
           continue
         }
         let broken = p.currentItem?.status == .failed || p.status == .failed
+        // Bound the entire recovery, including alternate URLs, to 12 seconds of active time.
+        if self.stalledTicks >= 48 || (broken && alternateIndex >= clip.URLs.count) {
+          p.pause()
+          self.queue[clip.id] = nil
+          self.waiting = false
+          self.failureReason = self.reason(p, clip: clip)
+          self.failed = true
+          self.unavailable?(clip.id)
+          return
+        }
         if p.currentItem?.status == .readyToPlay, stalled == 4,
           (p.currentItem?.loadedTimeRanges.first?.timeRangeValue.duration.seconds ?? 0) > 0.7
         {
@@ -191,28 +222,19 @@ final class PlayerController: ObservableObject {
           alternative = nil
           alternateIndex += 1
         }
-        if (stalled >= 9 || broken) && alternative == nil && alternateIndex < clip.URLs.count {
+        if (stalled >= 7 || broken) && alternative == nil && alternateIndex < clip.URLs.count {
           let a = self.make(clip, alternateIndex)
           a.currentItem?.preferredForwardBufferDuration = 2
           alternative = a
         }
-        if let a = alternative, a.currentItem?.status == .readyToPlay || broken || stalled >= 36 {
+        if let a = alternative, a.currentItem?.status == .readyToPlay || broken || stalled >= 16 {
           p.pause()
-          if elapsed.isFinite && elapsed > 1 {
+          if self.hasFrame && elapsed.isFinite && elapsed > 1 {
             a.seek(to: p.currentTime(), completionHandler: { _ in })
           }
           self.queue[clip.id] = a
           alternative = nil
           self.play(clip, alternateIndex)
-          return
-        }
-        if stalled >= 56 || (broken && alternateIndex >= clip.URLs.count) {
-          p.pause()
-          self.queue[clip.id] = nil
-          self.waiting = false
-          self.failureReason = self.reason(p, clip: clip)
-          self.failed = true
-          self.unavailable?(clip.id)
           return
         }
       }

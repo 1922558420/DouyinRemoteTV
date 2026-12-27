@@ -21,11 +21,11 @@ final class RemoteTests: XCTestCase {
           + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " "))
       return
     }
+    let play = app.staticTexts["position"]
+    XCTAssertTrue(play.waitForExistence(timeout: 45))
     let first = clip.value as? String
     XCTAssertNotNil(first)
     XCTAssertNotEqual(first, "7720861201596452137")
-    let play = app.staticTexts["position"]
-    XCTAssertTrue(play.waitForExistence(timeout: 45))
     print("First video path: " + play.label)
     // Compare the same paused frame before and after selecting the first menu item.
     remote.press(.select)
@@ -87,7 +87,7 @@ final class RemoteTests: XCTestCase {
     XCTAssertNotEqual(first, clip.value as? String)
     // Cross a typical page boundary and check actual playback, not just feed metadata.
     var ids = Set([first ?? ""])
-    for i in 1...8 {
+    for i in 1...17 {
       if i != 1 {
         remote.press(.down)
         sleep(1)
@@ -98,6 +98,19 @@ final class RemoteTests: XCTestCase {
       }
       XCTAssertTrue(ids.insert(current).inserted, "Repeated clip at index \(i)")
       print("Playback advanced to item \(i+1) " + play.label)
+    }
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(play.waitForExistence(timeout: 60))
+    guard let fresh = clip.value as? String else { return XCTFail("No clip on relaunch") }
+    XCTAssertFalse(ids.contains(fresh), "First clip was already watched")
+    print("Relaunch showed an unseen video")
+    for _ in 0..<4 {
+      ids.insert(clip.value as? String ?? "")
+      remote.press(.down)
+      sleep(1)
+      XCTAssertTrue(play.waitForExistence(timeout: 30))
+      XCTAssertFalse(ids.contains(clip.value as? String ?? ""), "Repeated after relaunch")
     }
   }
 }

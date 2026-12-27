@@ -20,6 +20,7 @@ struct Response: Decodable {
   let comments: [Comment]?
   let more: Bool?
   let logged: Bool
+  let ttl, retryAfter: Int?
   let qr, status, cursor, error, nickname, reason: String?
   var session: String?
   var saved: Bool?
@@ -34,3 +35,27 @@ enum CoreError: LocalizedError {
 }
 enum Panel: Equatable { case home, account, actions, comments, search, author }
 enum RemoteAction { case up, down, left, right, toggle, options, back }
+
+// Keep only recommendation IDs that reached the screen, never signed URLs or profile data.
+struct FeedHistory {
+  let signedIn: Bool
+  var defaults: UserDefaults = .standard
+  private var key: String { signedIn ? "feed.member" : "feed.guest" }
+  var seen: [String] { defaults.stringArray(forKey: key) ?? [] }
+  func remember(_ id: String) {
+    var ids = seen
+    if id.isEmpty || ids.last == id { return }
+    ids.removeAll { $0 == id }
+    ids.append(id)
+    defaults.set(Array(ids.suffix(500)), forKey: key)
+  }
+  func nextRefresh() -> Int {
+    let next = defaults.integer(forKey: key + ".index") % 9999 + 1
+    defaults.set(next, forKey: key + ".index")
+    return next
+  }
+  func clear() {
+    defaults.removeObject(forKey: key)
+    defaults.removeObject(forKey: key + ".index")
+  }
+}

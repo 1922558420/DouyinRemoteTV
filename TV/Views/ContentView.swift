@@ -12,6 +12,7 @@ struct ContentView: View {
   @Environment(\.scenePhase) var phase
   @State private var term = ""
   @FocusState private var guestFocused: Bool
+  @FocusState private var checkFocused: Bool
   @AppStorage("cleanScreen") private var cleanScreen = false
   var body: some View {
     ZStack {
@@ -188,6 +189,11 @@ struct ContentView: View {
         option("返回首页", "house") { store.open(.home) }
         option("退出登录", "rectangle.portrait.and.arrow.right") { store.logout() }
       } else {
+        if store.canCheckLogin {
+          option("手机已确认，核对登录", "checkmark.circle") { store.checkLoginNow() }
+            .focused($checkFocused)
+            .onAppear { checkFocused = true }
+        }
         if store.account == .failed {
           option("先看游客推荐", "play.rectangle") { store.watchGuest() }
             .focused($guestFocused)
@@ -216,7 +222,7 @@ struct Playback: View {
   let cleanScreen: Bool
   var body: some View {
     ZStack {
-      PlayerHostView(player: video.player)
+      PlayerHostView(screen: video.screen, ready: video.hasFrame)
       if !cleanScreen && video.waiting && video.progress == 0, let cover,
         let url = URL(string: cover)
       {

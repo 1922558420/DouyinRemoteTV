@@ -110,6 +110,9 @@ func (c *Client) login(poll bool) (obj, error) {
 	}
 	o, _ := decode(b)
 	if o == nil && location == "" {
+		if poll {
+			return obj{"status": "retry"}, nil
+		}
 		return nil, errors.New("未收到登录状态，请稍后重试")
 	}
 	return c.loginResponse(o, location, poll)
@@ -163,11 +166,14 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 		}
 		status = "confirmed"
 	}
-	if code == 2046 || field("verify_ticket") != "" {
+	if poll && code == 7 {
+		return obj{"status": "slow", "retryAfter": max(10, num(field("retry_time", "retry_after")))}, nil
+	}
+	if code == 2046 || field("verify_ticket") != "" || field("account_flow") == "verify" {
 		return obj{"status": "verify"}, nil
 	}
 	switch status {
-	case "4", "5", "expired", "cancelled", "canceled":
+	case "4", "5", "expired", "cancelled", "canceled", "refused":
 		c.token = ""
 		return nil, errors.New("二维码已过期或登录已取消，请重新扫码")
 	case "3", "confirm", "confirmed":
@@ -181,8 +187,11 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 		return obj{"status": "scanned"}, nil
 	}
 	if code == 2156 {
-		c.token = ""
 		detail := field("description", "error_description", "message")
+		if poll && strings.Contains(detail, "验证") && !strings.Contains(detail, "失败") && !strings.Contains(detail, "过期") && !strings.Contains(detail, "失效") {
+			return obj{"status": "verify"}, nil
+		}
+		c.token = ""
 		switch {
 		case strings.Contains(detail, "过期") || strings.Contains(detail, "失效"):
 			return nil, errors.New("二维码已失效（2156），请重新扫码或先看游客推荐")
@@ -201,7 +210,17 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 			return nil, errors.New("暂时无法获取二维码")
 		}
 		c.token = token
-		return obj{"qr": qr}, nil
+		ttl := num(field("expire_time"))
+		if ttl > 1_000_000_000_000 {
+			ttl /= 1000
+		}
+		if ttl > 1_000_000_000 {
+			ttl -= int(time.Now().Unix())
+		}
+		if ttl <= 0 || ttl > 300 {
+			ttl = 60
+		}
+		return obj{"qr": qr, "ttl": ttl}, nil
 	}
 	return obj{"status": "waiting"}, nil
 }
@@ -218,9 +237,7 @@ func (c *Client) account() obj {
 	b, err := c.fetch(host+"/passport/account/info/v2/?aid=6383", "", "", host+"/", ua, nil)
 	o, _ := decode(b)
 	d := object(o["data"])
-	if err == nil && str(d["error_code"]) == "13" {
-		return obj{"status": "expired"}
-	}
+	expired := err == nil && str(d["error_code"]) == "13"
 	if err == nil && num(d["error_code"]) == 0 && str(o["message"]) != "error" && hasIdentity(d) {
 		return obj{"status": "verified", "nickname": first(d, "nickname", "screen_name", "name")}
 	}
@@ -236,6 +253,10 @@ func (c *Client) account() obj {
 				}
 			}
 		}
+	}
+	// Check the authenticated self profile before discarding a newly issued session.
+	if expired {
+		return obj{"status": "expired"}
 	}
 	return obj{"status": "unknown"}
 }
