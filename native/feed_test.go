@@ -71,16 +71,16 @@ func TestGuestIsolation(t *testing.T) {
 	session, publicFeed = New(), New()
 	session.started = time.Now()
 	publicFeed.started = time.Now()
-	session.set("sessionid", "demo")
+	session.set("unconfirmed", "demo")
 	session.h.Transport = mediaTransport(func(*http.Request) (*http.Response, error) { t.Fatal("guest used account client"); return nil, nil })
 	publicFeed.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
-		if _, e := r.Cookie("sessionid"); e == nil {
+		if _, e := r.Cookie("unconfirmed"); e == nil {
 			t.Fatal("guest leaked account info")
 		}
 		return loginReply(r, `{"aweme_list":[]}`), nil
 	})
-	o, _ := decode([]byte(Handle(`{"Op":"guest"}`)))
-	if o["logged"] != true || o["status"] != "retry" {
+	o, _ := decode([]byte(Handle(`{"Op":"feed"}`)))
+	if o["logged"] != false || o["status"] != "retry" || session.cookie("unconfirmed") != "demo" {
 		t.Fatal("guest request changed account state")
 	}
 }
@@ -102,5 +102,53 @@ func TestLogin2156Expired(t *testing.T) {
 	_, err := c.loginResponse(obj{"data": obj{"error_code": 2156, "description": "二维码已过期"}}, "", true)
 	if err == nil || !strings.Contains(err.Error(), "2156") || c.token != "" || c.logged() {
 		t.Fatal("login state not cleared")
+	}
+}
+
+// Account retries always use the verified session, including after an empty page.
+func TestSignedInFeedNeverFallsBack(t *testing.T) {
+	original, guest := session, publicFeed
+	defer func() { session, publicFeed = original, guest }()
+	session, publicFeed = New(), New()
+	session.started, publicFeed.started = time.Now(), time.Now()
+	publicFeed.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+		t.Fatal("requested a public page during a member feed")
+		return nil, nil
+	})
+	const request = `{"Op":"feed","RequireAccount":true}`
+	if obj, _ := decode([]byte(Handle(request))); obj["error"] == nil {
+		t.Fatal("missing session accepted")
+	}
+	session.set("sessionid", "fixture")
+	requests := 0
+	session.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+		if v, e := r.Cookie("sessionid"); e != nil || v.Value != "fixture" {
+			t.Fatal("lost active account")
+		}
+		switch r.URL.Path {
+		case "/passport/account/info/v2/":
+			return loginReply(r, `{"data":{"user_id":"100","nickname":"test"}}`), nil
+		case "/aweme/v1/web/tab/feed/":
+			requests++
+			if requests < 3 {
+				return loginReply(r, `{"status_code":0,"aweme_list":[]}`), nil
+			}
+			return loginReply(r, `{"aweme_list":[{"aweme_id":"88","video":{"play_addr":{"url_list":["https://test.douyinvod.com/a"]}}}]}`), nil
+		default:
+			t.Fatal("unexpected URL")
+			return nil, nil
+		}
+	})
+	if obj, _ := decode([]byte(Handle(`{"Op":"account"}`))); obj["status"] != "verified" {
+		t.Fatal("account not verified")
+	}
+	for i := 0; i < 3; i++ {
+		res, _ := decode([]byte(Handle(`{"Op":"feed","RequireAccount":true,"Attempt":` + str(i) + `}`)))
+		if res["logged"] != true || i < 2 && res["status"] != "retry" || i == 2 && len(array(res["clips"])) != 1 {
+			t.Fatal("failed to recover account feed")
+		}
+	}
+	if requests != 3 {
+		t.Fatal("wrong number of requests")
 	}
 }

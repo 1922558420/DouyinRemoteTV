@@ -2,8 +2,7 @@
 #import <dlfcn.h>
 #import <objc/runtime.h>
 
-// WebKit is optional on tvOS. Never bridge cookies, login forms or request
-// headers.
+// Only the temporary, app-owned official sign-in window uses WebKit.
 @interface DYBrowserNavigation : NSObject
 @end
 @implementation DYBrowserNavigation
@@ -27,17 +26,13 @@
 }
 @end
 
-@protocol DYBrowserScript
-- (instancetype)initWithSource:(NSString *)text
-                 injectionTime:(NSInteger)when
-              forMainFrameOnly:(BOOL)main;
-- (void)addUserScript:(id)script;
+@protocol LoginDataStore
++ (instancetype)nonPersistentDataStore;
+- (void)getAllCookies:(void (^)(NSArray<NSHTTPCookie *> *))completion;
 @end
 @protocol BrowserSurface
 - (instancetype)initWithFrame:(CGRect)frame configuration:(id)config;
 - (id)loadRequest:(NSURLRequest *)request;
-- (void)evaluateJavaScript:(NSString *)js
-         completionHandler:(void (^)(id, NSError *))handler;
 @property(nonatomic, weak) id navigationDelegate;
 @property(nonatomic, readonly) NSURL *URL;
 - (void)stopLoading;
@@ -56,29 +51,14 @@ UIView *CreateBrowser(void) {
     if (!config || ![browser isSubclassOfClass:UIView.class] ||
         ![browser instancesRespondToSelector:@selector(initWithFrame:
                                                        configuration:)] ||
-        ![browser instancesRespondToSelector:@selector(evaluateJavaScript:
-                                                        completionHandler:)])
+        ![browser instancesRespondToSelector:@selector(loadRequest:)])
       return nil;
-    if ([config respondsToSelector:NSSelectorFromString(
-                                       @"setAllowsInlineMediaPlayback:")])
-      [config setValue:@YES forKey:@"allowsInlineMediaPlayback"];
-    if ([config respondsToSelector:
-                    NSSelectorFromString(
-                        @"setMediaTypesRequiringUserActionForPlayback:")])
-      [config setValue:@0 forKey:@"mediaTypesRequiringUserActionForPlayback"];
-    // The page supplies video URLs only. Keep audio and playback in AVPlayer.
-    NSString *script =
-        @"document.addEventListener('play',e=>{if(e.target instanceof "
-        @"HTMLMediaElement){e.target.muted=true;if(e.target.closest('[data-e2e-"
-        @"vid]'))e.target.pause()}},true)";
-    id quiet = [(id<DYBrowserScript>)[NSClassFromString(@"WKUserScript") alloc]
-          initWithSource:script
-           injectionTime:0
-        forMainFrameOnly:YES];
-    if (!quiet)
+    Class<LoginDataStore> storeClass = NSClassFromString(@"WKWebsiteDataStore");
+    id store = [storeClass nonPersistentDataStore];
+    id cookies = [store valueForKey:@"httpCookieStore"];
+    if (!store || ![cookies respondsToSelector:@selector(getAllCookies:)])
       return nil;
-    [(id<DYBrowserScript>)[config valueForKey:@"userContentController"]
-        addUserScript:quiet];
+    [config setValue:store forKey:@"websiteDataStore"];
     UIView<BrowserSurface> *view =
         (UIView<BrowserSurface> *)[(id<BrowserSurface>)[browser alloc]
             initWithFrame:UIScreen.mainScreen.bounds
@@ -87,6 +67,8 @@ UIView *CreateBrowser(void) {
       return nil;
     DYBrowserNavigation *delegate = [DYBrowserNavigation new];
     objc_setAssociatedObject(view, @selector(navigationDelegate), delegate,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, @selector(getAllCookies:), cookies,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     view.navigationDelegate = delegate;
     view.userInteractionEnabled = NO;
@@ -98,53 +80,32 @@ UIView *CreateBrowser(void) {
 void BrowserOpen(UIView *view, NSURL *url) {
   [(id<BrowserSurface>)view loadRequest:[NSURLRequest requestWithURL:url]];
 }
-void BrowserRun(UIView *view, NSString *js, void (^done)(id, NSError *)) {
-  // A suspended or terminated web process must not hold a Swift continuation
-  // forever. WKWebView callbacks and the timeout both run on the main queue.
+// No JavaScript or page-level bridge. Use the cookie store of this login
+// window only. Never consult Safari or the persistent store of older builds.
+void BrowserSession(UIView *view, void (^done)(NSArray<NSHTTPCookie *> *)) {
   __block BOOL completed = NO;
-  void (^finish)(id, NSError *) = ^(id value, NSError *error) {
+  void (^finish)(NSArray *) = ^(NSArray *items) {
     if (completed)
       return;
     completed = YES;
-    done(value, error);
+    done(items);
   };
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC),
                  dispatch_get_main_queue(), ^{
-                   finish(nil, nil);
+                   finish(@[]);
                  });
   @try {
-    [(id<BrowserSurface>)view evaluateJavaScript:js completionHandler:finish];
-  } @catch (NSException *exception) {
-    finish(nil, nil);
-  }
-}
-
-void BrowserStop(UIView *view) {
-  [(id<BrowserSurface>)view stopLoading];
-  // SwiftUI owns removal. Keep the navigation policy in place until
-  // deallocation.
-}
-
-@protocol WebsiteStore
-+ (id)defaultDataStore;
-+ (NSSet *)allWebsiteDataTypes;
-- (void)removeDataOfTypes:(NSSet *)types
-            modifiedSince:(NSDate *)date
-        completionHandler:(void (^)(void))done;
-@end
-void BrowserClear(void (^done)(BOOL)) {
-  @try {
-    Class<WebsiteStore> store = NSClassFromString(@"WKWebsiteDataStore");
-    if (!store) {
-      done(NO);
+    NSURL *url = [(id<BrowserSurface>)view URL];
+    if (![url.scheme isEqualToString:@"https"] ||
+        ![url.host.lowercaseString isEqualToString:@"www.douyin.com"]) {
+      finish(@[]);
       return;
     }
-    [[store defaultDataStore] removeDataOfTypes:[store allWebsiteDataTypes]
-                                  modifiedSince:NSDate.distantPast
-                              completionHandler:^{
-                                done(YES);
-                              }];
-  } @catch (NSException *error) {
-    done(NO);
+    id<LoginDataStore> cookies =
+        objc_getAssociatedObject(view, @selector(getAllCookies:));
+    [cookies getAllCookies:finish];
+  } @catch (NSException *exception) {
+    finish(@[]);
   }
 }
+void BrowserStop(UIView *view) { [(id<BrowserSurface>)view stopLoading]; }

@@ -8,7 +8,7 @@ import (
 )
 
 type Request struct {
-	WebItems                                         []any
+	RequireAccount                                   bool
 	Op, Query, ID, Sec, UID, Cursor, Recent, Session string
 	Page, Attempt                                    int
 	Enable                                           bool
@@ -38,7 +38,7 @@ func Handle(raw string) (out string) {
 		playback.clear()
 	}
 	client := session
-	if r.Op == "guest" || (r.Op == "feed" && !session.logged()) {
+	if r.Op == "feed" && !r.RequireAccount && !session.logged() {
 		client = publicFeed
 	}
 	x, e := client.route(r)
@@ -73,32 +73,14 @@ func (c *Client) route(r Request) (obj, error) {
 		}
 		return nil, nil
 	}
-	if r.Op == "web-recs" {
-		if len(r.WebItems) > 40 {
-			return nil, errors.New("网页推荐条目过多")
-		}
-		var rows []*Clip
-		for _, row := range clips(obj{"aweme_list": r.WebItems}) {
-			// No external artwork or arbitrary local destinations from web content.
-			row.Cover, row.Avatar = "", ""
-			safe := row.URLs[:0]
-			for _, raw := range row.URLs {
-				if u, err := url.Parse(raw); err == nil && mediaHost(u) {
-					safe = append(safe, raw)
-				}
-			}
-			row.URLs = safe
-			if len(safe) != 0 {
-				rows = append(rows, row)
-			}
-		}
-		return obj{"clips": rows, "more": true}, nil
-	}
 	if r.Op == "account" {
 		return c.account(), nil
 	}
 	if r.Op == "logout" || r.Op == "state" {
 		return nil, nil
+	}
+	if r.Op == "feed" && r.RequireAccount && !c.logged() {
+		return nil, errors.New("登录已失效，请重新扫码")
 	}
 	if r.Op != "poll" {
 		c.start()
@@ -114,8 +96,14 @@ func (c *Client) route(r Request) (obj, error) {
 	var next string
 	p := map[string]string{}
 	switch r.Op {
-	case "feed", "guest":
+	case "feed":
+		if r.RequireAccount && !c.logged() {
+			return nil, errors.New("登录已失效，请重新扫码")
+		}
 		o, e = c.feedAttempt(r.Page, r.Recent, r.Attempt)
+		if r.RequireAccount && !c.logged() {
+			return nil, errors.New("登录已失效，请重新扫码")
+		}
 		if errors.Is(e, errNetwork) || errors.Is(e, errEmptyData) || errors.Is(e, errBadData) {
 			return obj{"status": "retry", "reason": e.Error()}, nil
 		}

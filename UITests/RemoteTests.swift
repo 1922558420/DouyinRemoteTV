@@ -11,7 +11,7 @@ final class RemoteTests: XCTestCase {
 
   func testPlaybackAndNavigation() {
     let app = XCUIApplication()
-    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-recommendations.useWeb", "NO"]
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
     app.launch()
     let remote = XCUIRemote.shared
     let clip = app.staticTexts["clip"]
@@ -80,6 +80,9 @@ final class RemoteTests: XCTestCase {
     remote.press(.menu)
     XCTAssertTrue(app.buttons["刷新推荐"].waitForExistence(timeout: 4))
     XCTAssertTrue(app.buttons["未登录 · 扫码登录"].exists)
+    for label in ["网页登录 · 推荐", "网页推荐 · 管理", "游客推荐", "切回原生推荐"] {
+      XCTAssertFalse(app.buttons[label].exists)
+    }
     remote.press(.menu)
     sleep(1)
     // While another page is loading the outgoing clip can still be playing.
@@ -122,45 +125,5 @@ final class RemoteTests: XCTestCase {
       XCTAssertTrue(ids.insert(current).inserted, "Repeated after relaunch")
       print("Playback after relaunch", i + 1)
     }
-  }
-}
-
-@MainActor
-final class WebFeedTests: XCTestCase {
-  func testNativeWebRecommendations() {
-    continueAfterFailure = false
-    let app = XCUIApplication()
-    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-recommendations.useWeb", "YES"]
-    app.launch()
-    let remote = XCUIRemote.shared
-    let clip = app.staticTexts["clip"]
-    let position = app.staticTexts["position"]
-    var seen = Set<String>()
-    for i in 0..<10 {
-      if i > 0 { remote.press(.down) }
-      let end = Date().addingTimeInterval(i == 0 ? 96 : 39)
-      var advanced = false
-      while Date() < end {
-        if clip.exists, position.exists, let id = clip.value as? String, !seen.contains(id) {
-          XCTAssertTrue(app.staticTexts["网页推荐"].exists, "Guest fallback is not a web feed")
-          seen.insert(id)
-          print("Web source, native playback", i + 1)
-          advanced = true
-          break
-        }
-        usleep(650000)
-      }
-      XCTAssertTrue(advanced, "No new playable web recommendation")
-      if i == 0 {
-        remote.press(.select)
-        XCTAssertTrue(app.images["paused"].waitForExistence(timeout: 4))
-        remote.press(.select)
-      }
-    }
-    remote.press(.up)
-    XCTAssertTrue(position.waitForExistence(timeout: 18))
-    remote.press(.menu)
-    XCTAssertTrue(app.buttons["网页推荐 · 管理"].waitForExistence(timeout: 5))
-    app.terminate()
   }
 }

@@ -11,7 +11,6 @@ struct ContentView: View {
   @EnvironmentObject var store: Store
   @Environment(\.scenePhase) var phase
   @State private var term = ""
-  @FocusState private var guestFocused: Bool
   @FocusState private var checkFocused: Bool
   @AppStorage("cleanScreen") private var cleanScreen = false
   var body: some View {
@@ -20,7 +19,7 @@ struct ContentView: View {
         WebsiteSurface(surface: source.surface)
           .id(ObjectIdentifier(source))
           .allowsHitTesting(false).accessibilityHidden(true)
-          .zIndex(store.panel == .webLogin ? 2 : -1)
+          .zIndex(2)
       }
       Color.black
       Playback(video: store.video, cover: store.clip?.Cover, cleanScreen: cleanScreen)
@@ -39,16 +38,15 @@ struct ContentView: View {
           }
         }
       }
-      if store.panel == .webLogin {
+      if store.browser != nil {
         VStack {
           Spacer()
           HStack(spacing: 32) {
-            Text(store.webText).font(.system(size: 30))
+            Text(store.accountText).font(.system(size: 30))
             Spacer()
-            Button("进入推荐") { store.startWebFeed() }
-            Button("返回") { store.leaveWebsite() }
+            Button("返回") { store.open(.home) }
           }.padding(.horizontal, 72).padding(.vertical, 36).background(deep)
-        }.zIndex(3).onExitCommand { store.leaveWebsite() }
+        }.zIndex(3).onExitCommand { store.open(.home) }
       } else if let panel = store.panel {
         HStack(spacing: 0) {
           Color.black.opacity(0.44)
@@ -60,7 +58,7 @@ struct ContentView: View {
             .id(panel)
         }
         .onExitCommand {
-          if panel == .search || panel == .account || panel == .web {
+          if panel == .search || panel == .account {
             store.open(.home)
           } else {
             store.open(nil)
@@ -106,13 +104,7 @@ struct ContentView: View {
         if store.logged { store.reset("following", title: "关注") } else { store.open(.account) }
       }
       option("搜索视频", "magnifyingglass") { store.open(store.logged ? .search : .account) }
-      option(
-        store.prefersWeb ? "原生账号 · " + store.accountLabel : store.accountLabel, "person.crop.circle"
-      ) { store.open(.account) }
-      option(store.prefersWeb ? "网页推荐 · 管理" : "网页登录 · 推荐", "globe") { store.open(.web) }
-      if store.logged || store.clip == nil || store.mode == "web" {
-        option("游客推荐", "play.rectangle") { store.watchGuest() }
-      }
+      option(store.accountLabel, "person.crop.circle") { store.open(.account) }
       Spacer()
       VStack(alignment: .leading, spacing: 12) {
         Text("上滑上一条　下滑下一条")
@@ -189,17 +181,6 @@ struct ContentView: View {
         }.padding(22)
       }
       option("返回视频", "arrow.uturn.backward") { store.open(nil) }
-    case .webLogin: EmptyView()
-    case .web:
-      Text("网页登录").font(.title2.bold())
-      if store.prefersWeb { Text(store.webState).font(.system(size: 28)).foregroundColor(mintTV) }
-      Text("仅在登录时显示抖音官网。视频仍由原生播放器播放，账号信息保存在本机浏览器中。网页与原生账号互相独立。")
-        .font(.system(size: 27)).fixedSize(horizontal: false, vertical: true)
-      option("打开抖音官方登录页", "qrcode") { store.openWebsite() }.disabled(store.working)
-      option("使用网页推荐", "play.rectangle") { store.startWebFeed() }.disabled(store.working)
-      option("切回原生推荐", "arrow.uturn.left") { store.nativeFeed() }
-      option("清除网页登录数据", "trash") { store.clearWebsite() }.disabled(store.working)
-      option("返回首页", "house") { store.open(.home) }
     case .account:
       Text("抖音账号").font(.title2.bold())
       if let qr = store.qr {
@@ -215,12 +196,14 @@ struct ContentView: View {
         .foregroundColor(store.account == .verified ? mintTV : .white)
         .fixedSize(horizontal: false, vertical: true)
       if store.account == .verified || store.account == .unknown {
-        Text(store.sessionSaved ? "登录信息已保存到此设备" : "钥匙串保存失败，重新打开应用后可能需要再次登录")
-          .font(.system(size: 25)).foregroundStyle(.secondary)
+        if store.account == .verified {
+          Text(store.sessionSaved ? "登录信息已保存到此设备" : "钥匙串保存失败，重新打开应用后可能需要再次登录")
+            .font(.system(size: 25)).foregroundStyle(.secondary)
+        }
         if store.account == .unknown {
           option("重新验证", "arrow.clockwise") { store.verifyAccount() }
         }
-        option("继续观看", "play") { store.open(nil) }
+        if store.account == .verified { option("继续观看", "play") { store.open(nil) } }
         option("返回首页", "house") { store.open(.home) }
         option("退出登录", "rectangle.portrait.and.arrow.right") { store.logout() }
       } else {
@@ -230,10 +213,6 @@ struct ContentView: View {
             .onAppear { checkFocused = true }
         }
         if store.account == .failed {
-          option("先看游客推荐", "play.rectangle") { store.watchGuest() }
-            .focused($guestFocused)
-            .onAppear { guestFocused = true }
-          option("改用网页登录", "globe") { store.open(.web) }
           option("重新扫码", "arrow.clockwise") { store.login() }
         }
         option("返回首页", "house") { store.open(.home) }

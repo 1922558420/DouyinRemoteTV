@@ -33,15 +33,14 @@ enum CoreError: LocalizedError {
     }
   }
 }
-enum Panel: Equatable { case home, account, web, webLogin, actions, comments, search, author }
+enum Panel: Equatable { case home, account, actions, comments, search, author }
 enum RemoteAction { case up, down, left, right, toggle, options, back }
 
 // Keep only recommendation IDs that reached the screen, never signed URLs or profile data.
 struct FeedHistory {
   let signedIn: Bool
-  var web = false
   var defaults: UserDefaults = .standard
-  private var key: String { web ? "feed.web" : signedIn ? "feed.member" : "feed.guest" }
+  private var key: String { signedIn ? "feed.member" : "feed.guest" }
   var seen: [String] { defaults.stringArray(forKey: key) ?? [] }
   func remember(_ id: String) {
     var ids = seen

@@ -35,8 +35,38 @@ enum Vault {
 
 // Serialise account changes with requests. No session data crosses into the UI.
 actor Client {
-  var restored = false
-  var last = ""
+  // Only cookies applicable to HTTPS requests at the API root are eligible.
+  static func signInFields(_ items: [HTTPCookie]) -> [String: String]? {
+    let allowed: Set<String> = [
+      "sessionid", "sessionid_ss", "sid_guard", "sid_tt",
+      "uid_tt", "uid_tt_ss", "passport_csrf_token", "passport_csrf_token_default",
+      "ttwid", "msToken", "s_v_web_id", "UIFID", "webid", "odin_tt", "IsDouyinActive",
+      "sid_ucp_v1", "ssid_ucp_v1", "passport_auth_status", "passport_auth_status_ss",
+    ]
+    var fields = [String: String]()
+    for item in items where allowed.contains(item.name) {
+      guard
+        ["douyin.com", ".douyin.com", "www.douyin.com", ".www.douyin.com"].contains(
+          item.domain.lowercased()),
+        item.path == "/", item.expiresDate.map({ $0 > Date() }) ?? true,
+        !item.value.isEmpty, item.value.utf8.count <= 4096
+      else { continue }
+      if fields[item.name] == nil || item.domain == "www.douyin.com" {
+        fields[item.name] = item.value
+      }
+    }
+    return fields["sessionid"] != nil || fields["sessionid_ss"] != nil ? fields : nil
+  }
+
+  func acceptLogin(_ items: [HTTPCookie]) throws -> Bool {
+    guard let fields = Self.signInFields(items) else { return false }
+    let data = try JSONSerialization.data(withJSONObject: fields)
+    return try call("restore", ["Session": String(decoding: data, as: UTF8.self)]).logged
+  }
+
+  private var verified = false
+  private var restored = false
+  private var last = ""
   func call(_ op: String, _ args: [String: Any] = [:]) throws -> Response {
     try Task.checkCancellation()
     if !restored {
@@ -56,8 +86,12 @@ actor Client {
       return Data(bytes: output, count: strlen(output))
     }
     var reply = try JSONDecoder().decode(Response.self, from: result)
+    // Never persist a scan simply because it supplied a cookie. Confirm the
+    // account with Douyin first. A temporary outage keeps the last verified copy.
+    if op == "logout" || op == "restore" || !reply.logged { verified = false }
+    if op == "account" && reply.status == "verified" && reply.logged { verified = true }
     if op == "logout" || (op == "account" && !reply.logged)
-      || (reply.logged && reply.session != last)
+      || (verified && reply.logged && reply.session != last)
     {
       let text = reply.session ?? ""
       if Vault.save(text) {
