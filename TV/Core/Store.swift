@@ -29,6 +29,15 @@ final class Store: ObservableObject {
     }
   }
   @Published var loading = false
+  @Published private(set) var loadingText = "正在加载视频…"
+  private var recommendations: Bool { mode == "feed" || mode == "guest" }
+  func watchGuest() {
+    if !logged && recommendations && (clip != nil || loading) {
+      open(nil)
+    } else {
+      reset("guest", title: "游客推荐")
+    }
+  }
   @Published var message = ""
   @Published var failure = ""
   @Published var comments: [Comment] = []
@@ -81,14 +90,19 @@ final class Store: ObservableObject {
   }
   func reset(
     _ stream: String = "feed", title: String = "推荐", keyword: String = "", author: String = "",
-    keepPanel: Bool = false
+    keepPanel: Bool = false, discard: Bool = false
   ) {
     if !keepPanel { open(nil) }
     feedTask?.cancel()
     streamID = UUID()
-    video.clear()
-    clips = []
-    index = 0
+    // Do not tear down playback while a replacement page is still in flight.
+    let replacing =
+      !discard && clip != nil && recommendations && (stream == "feed" || stream == "guest")
+    if !replacing {
+      video.clear()
+      clips = []
+      index = 0
+    }
     mode = stream
     heading = title
     query = keyword
@@ -100,12 +114,46 @@ final class Store: ObservableObject {
     failure = ""
     pending = false
     loading = false
-    load()
+    if replacing && !keepPanel { toast("正在刷新推荐…") }
+    load(replacing: replacing)
   }
-  func load() {
+
+  // Wait outside the Go bridge so account and remote commands can run between attempts.
+  private func requestPage(_ op: String, _ args: [String: Any]) async throws -> Response {
+    guard op == "feed" || op == "guest" else { return try await api.call(op, args) }
+    var reason = "暂时没有新的推荐视频"
+    let known = Set(clips.map(\.id))
+    let start = ContinuousClock.now
+    for attempt in 0...2 {
+      try Task.checkCancellation()
+      if attempt > 0 {
+        if ContinuousClock.now - start > .seconds(28) { break }
+        loadingText = "正在重试推荐（" + String(attempt) + "/2）…"
+        try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+      }
+      var params = args
+      params["Attempt"] = attempt
+      let useGuest = op == "feed" && attempt == 2 && logged
+      let response = try await api.call(useGuest ? "guest" : op, params)
+      try Task.checkCancellation()
+      if response.clips?.contains(where: { !known.contains($0.id) }) == true {
+        if useGuest {
+          mode = "guest"
+          heading = "游客推荐"
+          toast("账号推荐暂不可用，已切换到游客推荐")
+        }
+        return response
+      }
+      reason = response.reason ?? "暂时没有新的推荐视频"
+    }
+    throw CoreError.transport(reason + "，请稍后重试")
+  }
+
+  func load(replacing: Bool = false) {
     guard more && !loading else { return }
     let id = streamID
     loading = true
+    loadingText = "正在加载视频…"
     failure = ""
     let op = mode
     let args: [String: Any] = [
@@ -114,12 +162,18 @@ final class Store: ObservableObject {
     ]
     feedTask = Task {
       do {
-        let res = try await api.call(op, args)
+        let res = try await requestPage(op, args)
         guard streamID == id else { return }
         if !res.logged && account == .verified { verifyAccount() }
         var known = Set(clips.map(\.id))
         let incoming = (res.clips ?? []).filter { !$0.id.isEmpty && known.insert($0.id).inserted }
         let grew = !incoming.isEmpty
+        if replacing && grew {
+          video.clear()
+          clips = []
+          index = 0
+          pending = false
+        }
         clips.append(contentsOf: incoming)
         empty = grew ? 0 : empty + 1
         more = res.more == true && empty < 3
@@ -149,6 +203,8 @@ final class Store: ObservableObject {
         pending = false
         if clips.isEmpty {
           failure = error.localizedDescription
+        } else if replacing {
+          toast("刷新暂未成功，继续播放原来的视频")
         } else if index == clips.count - 1 {
           toast("加载失败，下滑重试")
         }
@@ -167,7 +223,7 @@ final class Store: ObservableObject {
       video.update(clips, index)
       if clips.count - index <= 6 { load() }
     } else if delta > 0 {
-      if !more && mode != "feed" {
+      if !more && !recommendations {
         toast("已经是最后一条")
         return
       }
@@ -363,7 +419,7 @@ final class Store: ObservableObject {
         nickname = ""
         account = .guest
         sessionSaved = false
-        reset()
+        reset(discard: true)
         toast("已退出登录")
       } catch { toast(error.localizedDescription) }
     }

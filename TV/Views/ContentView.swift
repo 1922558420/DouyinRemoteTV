@@ -11,6 +11,7 @@ struct ContentView: View {
   @EnvironmentObject var store: Store
   @Environment(\.scenePhase) var phase
   @State private var term = ""
+  @FocusState private var guestFocused: Bool
   @AppStorage("cleanScreen") private var cleanScreen = false
   var body: some View {
     ZStack {
@@ -24,7 +25,7 @@ struct ContentView: View {
           Text(store.heading).font(.title.bold())
           if store.loading {
             ProgressView()
-            Text("正在加载视频…")
+            Text(store.loadingText)
           } else if !store.failure.isEmpty {
             Text(store.failure)
             Text("按中央键重试   ·   按返回键进入首页").foregroundStyle(.secondary)
@@ -84,6 +85,9 @@ struct ContentView: View {
       }
       option("搜索视频", "magnifyingglass") { store.open(store.logged ? .search : .account) }
       option(store.accountLabel, "person.crop.circle") { store.open(.account) }
+      if store.logged || store.clip == nil {
+        option("游客推荐", "play.rectangle") { store.watchGuest() }
+      }
       Spacer()
       VStack(alignment: .leading, spacing: 12) {
         Text("上滑上一条　下滑下一条")
@@ -185,6 +189,9 @@ struct ContentView: View {
         option("退出登录", "rectangle.portrait.and.arrow.right") { store.logout() }
       } else {
         if store.account == .failed {
+          option("先看游客推荐", "play.rectangle") { store.watchGuest() }
+            .focused($guestFocused)
+            .onAppear { guestFocused = true }
           option("重新扫码", "arrow.clockwise") { store.login() }
         }
         option("返回首页", "house") { store.open(.home) }

@@ -9,11 +9,15 @@ import (
 
 type Request struct {
 	Op, Query, ID, Sec, UID, Cursor, Recent, Session string
-	Page                                             int
+	Page, Attempt                                    int
 	Enable                                           bool
 }
 
 var session = New()
+
+// Guest recommendations have their own cookie jar. QR errors, logout and
+// expired account sessions cannot poison an ongoing public feed.
+var publicFeed = New()
 var lock sync.Mutex
 
 func Handle(raw string) (out string) {
@@ -32,7 +36,11 @@ func Handle(raw string) (out string) {
 		session = New()
 		playback.clear()
 	}
-	x, e := session.route(r)
+	client := session
+	if r.Op == "guest" || (r.Op == "feed" && !session.logged()) {
+		client = publicFeed
+	}
+	x, e := client.route(r)
 	if r.Op == "account" && x["status"] == "expired" {
 		session = New()
 	}
@@ -70,7 +78,9 @@ func (c *Client) route(r Request) (obj, error) {
 	if r.Op == "logout" || r.Op == "state" {
 		return nil, nil
 	}
-	c.start()
+	if r.Op != "poll" {
+		c.start()
+	}
 	if r.Op == "qr" || r.Op == "poll" {
 		return c.login(r.Op == "poll")
 	}
@@ -82,9 +92,23 @@ func (c *Client) route(r Request) (obj, error) {
 	var next string
 	p := map[string]string{}
 	switch r.Op {
-	case "feed":
-		o, e = c.feed(r.Page, r.Recent)
-		next = str(r.Page + 1)
+	case "feed", "guest":
+		o, e = c.feedAttempt(r.Page, r.Recent, r.Attempt)
+		if errors.Is(e, errNetwork) || errors.Is(e, errEmptyData) || errors.Is(e, errBadData) {
+			return obj{"status": "retry", "reason": e.Error()}, nil
+		}
+		if e != nil {
+			return nil, e
+		}
+		rows := clips(o)
+		if len(rows) == 0 {
+			reason := "抖音暂未返回推荐视频"
+			if len(array(o["aweme_list"])) > 0 {
+				reason = "本批没有可播放的视频"
+			}
+			return obj{"status": "retry", "reason": reason}, nil
+		}
+		return obj{"clips": rows, "more": true, "cursor": str(r.Page + 1)}, nil
 	case "profile":
 		o, e = c.api("user/profile/other", "/user/"+url.PathEscape(r.Sec), map[string]string{"sec_user_id": r.Sec, "publish_video_strategy_type": "2", "personal_center_strategy": "1"}, nil)
 		if e != nil {
@@ -165,5 +189,5 @@ func (c *Client) route(r Request) (obj, error) {
 	if e != nil {
 		return nil, e
 	}
-	return obj{"clips": clips(o), "cursor": next, "more": r.Op == "feed" || yes(o["has_more"]) && next != "" && next != r.Cursor}, nil
+	return obj{"clips": clips(o), "cursor": next, "more": yes(o["has_more"]) && next != "" && next != r.Cursor}, nil
 }

@@ -180,6 +180,18 @@ func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 	case "2", "scan", "scanned":
 		return obj{"status": "scanned"}, nil
 	}
+	if code == 2156 {
+		c.token = ""
+		detail := field("description", "error_description", "message")
+		switch {
+		case strings.Contains(detail, "过期") || strings.Contains(detail, "失效"):
+			return nil, errors.New("二维码已失效（2156），请重新扫码或先看游客推荐")
+		case strings.Contains(detail, "验证"):
+			return nil, errors.New("抖音要求额外验证（2156），请查看手机提示")
+		default:
+			return nil, errors.New("扫码登录未完成（2156），可先看游客推荐，稍后再登录")
+		}
+	}
 	if code != 0 {
 		return nil, fmt.Errorf("抖音未允许登录（%d），请稍后再试", code)
 	}

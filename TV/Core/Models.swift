@@ -20,7 +20,7 @@ struct Response: Decodable {
   let comments: [Comment]?
   let more: Bool?
   let logged: Bool
-  let qr, status, cursor, error, nickname: String?
+  let qr, status, cursor, error, nickname, reason: String?
   var session: String?
   var saved: Bool?
 }

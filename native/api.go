@@ -17,6 +17,8 @@ import (
 const host = "https://www.douyin.com"
 
 var errNetwork = errors.New("网络连接失败，请检查网络后重试")
+var errEmptyData = errors.New("抖音返回了空响应")
+var errBadData = errors.New("抖音返回的数据格式异常")
 var root, _ = url.Parse(host + "/")
 
 type obj = map[string]any
@@ -40,6 +42,7 @@ func decode(b []byte) (obj, error) {
 type Client struct {
 	h               *http.Client
 	started         time.Time
+	refreshIndex    int
 	token           string
 	trace, portrait string
 }
@@ -119,20 +122,31 @@ func (c *Client) request(addr, body, typ, refer, agent string, headers map[strin
 	if resp.StatusCode != 200 && (location == nil || *location == "") {
 		return nil, fmt.Errorf("请求失败 HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, errNetwork
+	}
+	return data, nil
 }
 func (c *Client) start() {
 	if time.Since(c.started) < 30*time.Minute {
 		return
 	}
-	c.started = time.Now()
-	c.fetch(host+"/", "", "", "", ua, map[string]string{"Accept": "text/html"})
+	// A failed warm-up must not suppress initialization for the next 30 minutes.
+	warm := *c
+	client := *c.h
+	client.Timeout = 4 * time.Second
+	warm.h = &client
+	_, homeErr := warm.fetch(host+"/", "", "", "", ua, map[string]string{"Accept": "text/html"})
 	if c.cookie("ttwid") == "" {
-		b, _ := c.fetch("https://ttwid.bytedance.com/ttwid/union/register/", `{"aid":10006,"service":"sso.douyin.com","needFid":false,"union":true,"unionHost":"https://ttwid.bytedance.com","migrate_info":null,"fid":""}`, "application/json", "", ua, nil)
+		b, _ := warm.fetch("https://ttwid.bytedance.com/ttwid/union/register/", `{"aid":10006,"service":"sso.douyin.com","needFid":false,"union":true,"unionHost":"https://ttwid.bytedance.com","migrate_info":null,"fid":""}`, "application/json", "", ua, nil)
 		o, _ := decode(b)
 		if loc := str(o["redirect_url"]); loc != "" {
-			c.fetch(loc, "", "", "", ua, nil)
+			warm.fetch(loc, "", "", "", ua, nil)
 		}
+	}
+	if homeErr == nil && c.cookie("ttwid") != "" {
+		c.started = time.Now()
 	}
 }
 func (c *Client) base() url.Values {
@@ -153,6 +167,9 @@ func (c *Client) api(path, refer string, params map[string]string, form url.Valu
 	body := form.Encode()
 	typ := ""
 	hdr := map[string]string{"x-tt-argus": "1"}
+	if path == "tab/feed" && refer == "/" && form == nil {
+		hdr = nil
+	}
 	if form != nil {
 		typ = "application/x-www-form-urlencoded"
 		if v := c.cookie("passport_csrf_token"); v != "" {
@@ -165,7 +182,10 @@ func (c *Client) api(path, refer string, params map[string]string, form url.Valu
 	}
 	o, e := decode(b)
 	if e != nil || o == nil {
-		return nil, errors.New("抖音暂未返回数据，请稍后重试或扫码登录")
+		if len(bytes.TrimSpace(b)) == 0 {
+			return nil, errEmptyData
+		}
+		return nil, errBadData
 	}
 	if code := str(o["status_code"]); code != "0" && code != "" {
 		msg := str(o["status_msg"])
@@ -177,12 +197,23 @@ func (c *Client) api(path, refer string, params map[string]string, form url.Valu
 	return o, nil
 }
 func (c *Client) feed(index int, recent string) (obj, error) {
-	p := map[string]string{"count": "18", "offset": "0", "type": "0", "max_cursor": "0", "min_cursor": "0", "refresh_index": str(index), "video_type_select": "1", "aweme_publish_time": "0", "pull_type": "0", "tag_id": "", "music_id": "", "aweme_pc_rec_raw_data": `{"is_client":false,"ff_danmaku_status":1,"danmaku_switch_status":1,"is_auto_play":1,"is_full_screen":1}`}
-	if index > 1 {
+	return c.feedAttempt(index, recent, 0)
+}
+
+func (c *Client) feedAttempt(index int, recent string, attempt int) (obj, error) {
+	c.refreshIndex = max(index, c.refreshIndex+1)
+	ref := "/?recommend=1"
+	// Same home-page fallback as douyin-tv.
+	if attempt == 1 {
+		ref = "/"
+	}
+
+	p := map[string]string{"count": "18", "offset": "0", "type": "0", "max_cursor": "0", "min_cursor": "0", "refresh_index": str(c.refreshIndex), "video_type_select": "1", "aweme_publish_time": "0", "pull_type": "0", "tag_id": "", "music_id": "", "aweme_pc_rec_raw_data": `{"is_client":false,"ff_danmaku_status":1,"danmaku_switch_status":1,"is_auto_play":1,"is_full_screen":1}`}
+	if index > 1 || attempt > 0 {
 		p["pull_type"] = "2"
 	}
 	if recent != "" {
 		p["recent_gid"] = recent
 	}
-	return c.api("tab/feed", "/?recommend=1", p, nil)
+	return c.api("tab/feed", ref, p, nil)
 }
