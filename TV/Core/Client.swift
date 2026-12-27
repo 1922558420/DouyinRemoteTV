@@ -55,8 +55,10 @@ actor Client {
       defer { RemoteTVRelease(output) }
       return Data(bytes: output, count: strlen(output))
     }
-    let reply = try JSONDecoder().decode(Response.self, from: result)
-    if op == "logout" || (reply.logged && reply.session != last) {
+    var reply = try JSONDecoder().decode(Response.self, from: result)
+    if op == "logout" || (op == "account" && !reply.logged)
+      || (reply.logged && reply.session != last)
+    {
       let text = reply.session ?? ""
       if Vault.save(text) {
         last = text
@@ -64,6 +66,8 @@ actor Client {
         throw CoreError.transport("钥匙串清除失败，请重试")
       }
     }
+    reply.saved = reply.logged && !last.isEmpty && last == reply.session
+    reply.session = nil
     if let message = reply.error { throw CoreError.transport(message) }
     return reply
   }

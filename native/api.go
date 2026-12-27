@@ -16,6 +16,7 @@ import (
 
 const host = "https://www.douyin.com"
 
+var errNetwork = errors.New("网络连接失败，请检查网络后重试")
 var root, _ = url.Parse(host + "/")
 
 type obj = map[string]any
@@ -69,6 +70,12 @@ func (c *Client) set(k, v string) {
 	c.h.Jar.SetCookies(root, []*http.Cookie{{Name: k, Value: v, Secure: true, Path: "/"}})
 }
 func (c *Client) fetch(addr, body, typ, refer, agent string, headers map[string]string) ([]byte, error) {
+	return c.request(addr, body, typ, refer, agent, headers, nil)
+}
+
+// A QR confirmation may arrive as an HTTP redirect. Do not forward the
+// passport request headers or POST data to the redirect destination.
+func (c *Client) request(addr, body, typ, refer, agent string, headers map[string]string, location *string) ([]byte, error) {
 	method := "GET"
 	if typ != "" {
 		method = "POST"
@@ -90,15 +97,26 @@ func (c *Client) fetch(addr, body, typ, refer, agent string, headers map[string]
 	for k, v := range headers {
 		r.Header.Set(k, v)
 	}
-	resp, e := c.h.Do(r)
+	client := c.h
+	if location != nil {
+		single := *client
+		single.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &single
+	}
+	resp, e := client.Do(r)
 	if e != nil {
-		return nil, errors.New("网络连接失败，请检查网络后重试")
+		return nil, errNetwork
 	}
 	defer resp.Body.Close()
 	if v := resp.Header.Get("X-Ms-Token"); v != "" {
 		c.set("msToken", v)
 	}
-	if resp.StatusCode != 200 {
+	if location != nil && resp.Header.Get("Location") != "" && resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		if u, err := resp.Location(); err == nil {
+			*location = u.String()
+		}
+	}
+	if resp.StatusCode != 200 && (location == nil || *location == "") {
 		return nil, fmt.Errorf("请求失败 HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))

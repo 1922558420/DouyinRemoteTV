@@ -33,6 +33,9 @@ func Handle(raw string) (out string) {
 		playback.clear()
 	}
 	x, e := session.route(r)
+	if r.Op == "account" && x["status"] == "expired" {
+		session = New()
+	}
 	if e == nil {
 		if items, ok := x["clips"].([]*Clip); ok {
 			playback.attach(items)
@@ -60,6 +63,9 @@ func (c *Client) route(r Request) (obj, error) {
 			}
 		}
 		return nil, nil
+	}
+	if r.Op == "account" {
+		return c.account(), nil
 	}
 	if r.Op == "logout" || r.Op == "state" {
 		return nil, nil

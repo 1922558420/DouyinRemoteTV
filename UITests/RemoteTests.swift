@@ -2,6 +2,13 @@ import XCTest
 
 @MainActor
 final class RemoteTests: XCTestCase {
+  private func capture(_ name: String) {
+    let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    screenshot.name = name
+    screenshot.lifetime = .keepAlways
+    add(screenshot)
+  }
+
   func testPlaybackAndNavigation() {
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
@@ -20,6 +27,33 @@ final class RemoteTests: XCTestCase {
     let play = app.staticTexts["position"]
     XCTAssertTrue(play.waitForExistence(timeout: 45))
     print("First video path: " + play.label)
+    // Compare the same paused frame before and after selecting the first menu item.
+    remote.press(.select)
+    XCTAssertTrue(app.images["paused"].waitForExistence(timeout: 3))
+    capture("normal")
+    remote.press(.select, forDuration: 0.85)
+    XCTAssertTrue(app.buttons["清屏"].waitForExistence(timeout: 4))
+    capture("menu")
+    remote.press(.select)
+    sleep(1)
+    XCTAssertFalse(app.images["paused"].exists)
+    XCTAssertEqual(app.staticTexts.count, 0)
+    capture("clean-paused")
+    remote.press(.select)
+    sleep(1)
+    XCTAssertEqual(app.staticTexts.count, 0)
+    capture("clean-playing")
+    remote.press(.down)
+    sleep(2)
+    XCTAssertEqual(app.staticTexts.count, 0)
+    remote.press(.select, forDuration: 0.85)
+    XCTAssertTrue(app.buttons["退出清屏"].waitForExistence(timeout: 4))
+    remote.press(.select)
+    XCTAssertTrue(clip.waitForExistence(timeout: 4))
+    XCTAssertNotEqual(first, clip.value as? String)
+    remote.press(.up)
+    sleep(1)
+    XCTAssertEqual(first, clip.value as? String)
     remote.press(.down)
     sleep(1)
     XCTAssertNotEqual(first, clip.value as? String)
@@ -45,6 +79,7 @@ final class RemoteTests: XCTestCase {
     sleep(1)
     remote.press(.menu)
     XCTAssertTrue(app.buttons["刷新推荐"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["未登录 · 扫码登录"].exists)
     remote.press(.menu)
     sleep(1)
     remote.press(.down)

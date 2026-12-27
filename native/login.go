@@ -45,8 +45,12 @@ func plain(p url.Values, keys []string) string {
 	return strings.Join(a, "&")
 }
 func (c *Client) login(poll bool) (obj, error) {
+	if c.logged() {
+		return c.loginReady()
+	}
 	path := "/passport/web/get_qrcode/"
 	if !poll {
+		c.token = ""
 		c.trace = randomHex(4)
 		c.portrait = fmt.Sprintf("%s-%s-4%s-8%s-%s.login", randomHex(4), randomHex(2), randomHex(2)[1:], randomHex(2)[1:], randomHex(6))
 		c.set("biz_trace_id", c.trace)
@@ -93,42 +97,142 @@ func (c *Client) login(poll bool) (obj, error) {
 	if v := c.cookie("passport_csrf_token"); v != "" {
 		h["x-tt-passport-csrf-token"] = v
 	}
-	b, e := c.fetch(host+path+"?"+q+"&a_bogus="+url.QueryEscape(webSign(q, body)), body, typ, host+"/", ua, h)
+	var location string
+	b, e := c.request(host+path+"?"+q+"&a_bogus="+url.QueryEscape(webSign(q, body)), body, typ, host+"/", ua, h, &location)
 	if c.logged() {
-		c.token = ""
-		return obj{"status": "3"}, nil
+		return c.loginReady()
 	}
 	if e != nil {
+		if poll && errors.Is(e, errNetwork) {
+			return obj{"status": "retry"}, nil
+		}
 		return nil, e
 	}
 	o, _ := decode(b)
+	if o == nil && location == "" {
+		return nil, errors.New("未收到登录状态，请稍后重试")
+	}
+	return c.loginResponse(o, location, poll)
+}
+
+func (c *Client) loginReady() (obj, error) {
+	c.token = ""
+	return obj{"status": "received"}, nil
+}
+
+func (c *Client) loginResponse(o obj, location string, poll bool) (obj, error) {
 	d := object(o["data"])
-	if d == nil || num(d["error_code"]) != 0 {
-		return nil, errors.New("抖音未允许扫码登录，请稍后再试或使用游客模式")
+	field := func(keys ...string) string {
+		for _, layer := range []obj{object(d["data"]), d, o} {
+			if s := first(layer, keys...); s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	code := num(field("error_code"))
+	status := strings.ToLower(field("status"))
+	if status == "" {
+		status = strings.ToLower(field("status_code"))
+	}
+	if poll && location == "" {
+		location = field("redirect_url", "redirect_uri", "login_url")
+	}
+	if poll && location != "" {
+		u, err := root.Parse(location)
+		if err != nil || !loginURL(u) {
+			return nil, errors.New("登录跳转地址无效，请重新扫码")
+		}
+		// Each hop gets a fresh GET and only cookies scoped to that host.
+		for hop := 0; hop < 6; hop++ {
+			var next string
+			_, err = c.request(u.String(), "", "", host+"/", ua, map[string]string{"Accept": "text/html,application/xhtml+xml"}, &next)
+			if c.logged() {
+				return c.loginReady()
+			}
+			if err != nil {
+				return nil, errors.New("手机已确认，电视连接登录服务失败，请重试")
+			}
+			if next == "" {
+				break
+			}
+			u, err = url.Parse(next)
+			if err != nil || !loginURL(u) {
+				return nil, errors.New("登录跳转地址无效，请重新扫码")
+			}
+		}
+		status = "confirmed"
+	}
+	if code == 2046 || field("verify_ticket") != "" {
+		return obj{"status": "verify"}, nil
+	}
+	switch status {
+	case "4", "5", "expired", "cancelled", "canceled":
+		c.token = ""
+		return nil, errors.New("二维码已过期或登录已取消，请重新扫码")
+	case "3", "confirm", "confirmed":
+		// Some confirmations only establish the web session on the next home request.
+		c.fetch(host+"/", "", "", host+"/", ua, map[string]string{"Accept": "text/html,application/xhtml+xml"})
+		if c.logged() {
+			return c.loginReady()
+		}
+		return obj{"status": "confirmed"}, nil
+	case "2", "scan", "scanned":
+		return obj{"status": "scanned"}, nil
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("抖音未允许登录（%d），请稍后再试", code)
 	}
 	if !poll {
-		c.token = str(d["token"])
-		if c.token == "" || str(d["qrcode"]) == "" {
+		qr, token := field("qrcode"), field("token")
+		if token == "" || qr == "" {
 			return nil, errors.New("暂时无法获取二维码")
 		}
-		return obj{"qr": str(d["qrcode"])}, nil
+		c.token = token
+		return obj{"qr": qr}, nil
 	}
-	if s := first(d, "redirect_url", "redirect_uri", "login_url"); s != "" {
-		u, err := url.Parse(s)
-		if err == nil && u.Scheme == "https" && (u.Hostname() == "douyin.com" || strings.HasSuffix(u.Hostname(), ".douyin.com")) {
-			c.fetch(s, "", "", "", ua, nil)
+	return obj{"status": "waiting"}, nil
+}
+
+func loginURL(u *url.URL) bool {
+	return u.User == nil && u.Port() == "" && u.Scheme == "https" && (u.Hostname() == "douyin.com" || strings.HasSuffix(u.Hostname(), ".douyin.com"))
+}
+
+// A local cookie alone does not establish that Douyin still accepts the session.
+func (c *Client) account() obj {
+	if !c.logged() {
+		return obj{"status": "guest"}
+	}
+	b, err := c.fetch(host+"/passport/account/info/v2/?aid=6383", "", "", host+"/", ua, nil)
+	o, _ := decode(b)
+	d := object(o["data"])
+	if err == nil && str(d["error_code"]) == "13" {
+		return obj{"status": "expired"}
+	}
+	if err == nil && num(d["error_code"]) == 0 && str(o["message"]) != "error" && hasIdentity(d) {
+		return obj{"status": "verified", "nickname": first(d, "nickname", "screen_name", "name")}
+	}
+	if c.logged() {
+		profile, e := c.api("user/profile/self", "/", nil, nil)
+		if e == nil {
+			for _, layer := range []obj{profile, object(profile["data"])} {
+				for _, key := range []string{"user", "user_info"} {
+					user := object(layer[key])
+					if hasIdentity(user) {
+						return obj{"status": "verified", "nickname": first(user, "nickname", "screen_name")}
+					}
+				}
+			}
 		}
 	}
-	status := str(d["status"])
-	if c.logged() {
-		status = "3"
-		c.token = ""
-	}
-	if status == "4" || status == "5" || d["verify_ticket"] != nil && str(d["verify_ticket"]) != "" {
-		return nil, errors.New("二维码已失效或需要额外验证，请重新登录")
-	}
-	return obj{"status": status}, nil
+	return obj{"status": "unknown"}
 }
+
+func hasIdentity(user obj) bool {
+	id := first(user, "user_id_str", "user_id", "uid", "sec_uid")
+	return id != "" && id != "0" && id != "-1"
+}
+
 func (c *Client) session() string {
 	if !c.logged() {
 		return ""

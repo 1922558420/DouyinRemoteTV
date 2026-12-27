@@ -1,0 +1,113 @@
+package livingroom
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func loginReply(r *http.Request, body string) *http.Response {
+	return &http.Response{Request: r, StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestLoginPhases(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"data":{"status":1}}`, "waiting"},
+		{`{"data":{"data":{"status":"scanned"}}}`, "scanned"},
+		{`{"status_code":2,"data":{}}`, "scanned"},
+		{`{"status":"3"}`, "confirmed"},
+		{`{"data":{"error_code":2046}}`, "verify"},
+		{`{"data":{"status":"expired"}}`, ""},
+		{`{"data":{"error_code":4031}}`, ""},
+		{`{"data":{"redirect_url":"//www.douyin.com.example.org/login"}}`, ""},
+		{`{"redirect_url":"http://www.douyin.com/login"}`, ""},
+	} {
+		c := New()
+		c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != root.String() {
+				t.Fatal("unexpected request")
+			}
+			return loginReply(r, ""), nil
+		})
+		o, _ := decode([]byte(tc.body))
+		res, err := c.loginResponse(o, "", true)
+		if (err != nil) != (tc.want == "") || str(res["status"]) != tc.want || c.logged() || c.session() != "" {
+			t.Errorf("%s: wanted %s, got %v (%v)", tc.body, tc.want, res, err)
+		}
+	}
+}
+
+func TestLoginCompletion(t *testing.T) {
+	for _, useLocation := range []bool{false, true} {
+		c := New()
+		c.token = "demo"
+		c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+			res := loginReply(r, "")
+			switch r.URL.Path {
+			case "/passport/web/check_qrconnect/":
+				if !useLocation {
+					return loginReply(r, `{"data":{"data":{"redirect_uri":"/finish"}}}`), nil
+				}
+				res.StatusCode = 302
+				res.Header.Set("Location", "//www.douyin.com/finish")
+			case "/finish":
+				if r.Method != "GET" || r.Header.Get("x-tt-passport-aid-sign") != "" {
+					t.Fatal("forwarded login POST or headers")
+				}
+				res.StatusCode = 302
+				res.Header.Set("Location", "/done")
+			case "/done":
+				res.Header.Add("Set-Cookie", "sessionid_ss=mock; Secure; Path=/")
+			case "/passport/account/info/v2/":
+				return loginReply(r, `{"message":"success","data":{"user_id":123,"screen_name":"demo"}}`), nil
+			default:
+				t.Fatal("unexpected request")
+			}
+			return res, nil
+		})
+		if _, err := c.login(true); err != nil || !c.logged() || c.token != "" {
+			t.Fatal("login not completed", err)
+		}
+		if r, err := c.login(false); err != nil || r["qr"] != nil {
+			t.Fatal("reissued QR while signed in")
+		}
+		restored := New()
+		restored.h.Transport = c.h.Transport
+		restored.route(Request{Op: "restore", Session: c.session()})
+		if a := restored.account(); a["status"] != "verified" || a["nickname"] != "demo" {
+			t.Fatal("account not restored")
+		}
+	}
+}
+
+func TestAccountVerification(t *testing.T) {
+	for _, tc := range []struct{ passport, profile, want string }{
+		{`{"data":{"error_code":13,"user_id":0}}`, "", "expired"},
+		{`{"message":"error"}`, `{"status_code":0,"data":{"user_info":{"uid":"321","nickname":"demo"}}}`, "verified"},
+		{`{"data":{"user_id":0}}`, "", "unknown"},
+		{"", "", "unknown"},
+	} {
+		c := New()
+		c.set("sessionid", "mock")
+		c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/passport/account/info/v2/" {
+				return loginReply(r, tc.passport), nil
+			}
+			return loginReply(r, tc.profile), nil
+		})
+		if status := c.account()["status"]; status != tc.want {
+			t.Errorf("got %s, want %s", status, tc.want)
+		}
+	}
+}
+
+func TestPollNetworkFailureKeepsPendingCode(t *testing.T) {
+	c := New()
+	c.token = "pending"
+	c.h.Transport = mediaTransport(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF })
+	result, err := c.login(true)
+	if err != nil || result["status"] != "retry" || c.logged() || c.token != "pending" {
+		t.Fatal("interrupted poll lost QR state")
+	}
+}

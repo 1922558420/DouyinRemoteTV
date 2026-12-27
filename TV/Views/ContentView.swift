@@ -11,12 +11,13 @@ struct ContentView: View {
   @EnvironmentObject var store: Store
   @Environment(\.scenePhase) var phase
   @State private var term = ""
+  @AppStorage("cleanScreen") private var cleanScreen = false
   var body: some View {
     ZStack {
       Color.black
-      Playback(video: store.video, cover: store.clip?.Cover)
+      Playback(video: store.video, cover: store.clip?.Cover, cleanScreen: cleanScreen)
       if let x = store.clip {
-        Metadata(x: x)
+        if !cleanScreen { Metadata(x: x) }
       } else {
         VStack(spacing: 26) {
           Image(systemName: "play.fill").font(.system(size: 80)).foregroundColor(mintTV)
@@ -46,7 +47,7 @@ struct ContentView: View {
       } else {
         RemoteView(send: store.remote)
       }
-      if !store.message.isEmpty {
+      if !store.message.isEmpty && (!cleanScreen || store.panel != nil || store.clip == nil) {
         Text(store.message).font(.system(size: 30, weight: .medium))
           .padding(.horizontal, 36).padding(.vertical, 16).background(
             .regularMaterial, in: Capsule()
@@ -82,12 +83,12 @@ struct ContentView: View {
         if store.logged { store.reset("following", title: "关注") } else { store.open(.account) }
       }
       option("搜索视频", "magnifyingglass") { store.open(store.logged ? .search : .account) }
-      option(store.logged ? "管理账号" : "扫码登录", "person.crop.circle") { store.open(.account) }
+      option(store.accountLabel, "person.crop.circle") { store.open(.account) }
       Spacer()
       VStack(alignment: .leading, spacing: 12) {
         Text("上滑上一条　下滑下一条")
         Text("左滑看作者　右滑看评论")
-        Text("点按播放或暂停　长按打开互动菜单")
+        Text("点按播放或暂停　长按可清屏或互动")
       }.font(.system(size: 25)).foregroundStyle(.secondary)
     case .author:
       if let x = store.clip {
@@ -121,6 +122,10 @@ struct ContentView: View {
       if let x = store.clip {
         Text("@" + x.Author).font(.title3.bold()).lineLimit(1)
         Text(x.Title).lineLimit(3).font(.system(size: 27)).foregroundStyle(.secondary)
+        option(cleanScreen ? "退出清屏" : "清屏", cleanScreen ? "eye" : "eye.slash") {
+          cleanScreen.toggle()
+          store.open(nil)
+        }
         option(x.Liked ? "取消点赞" : "点赞", x.Liked ? "heart.fill" : "heart") {
           store.interact("like", !x.Liked)
         }
@@ -157,17 +162,31 @@ struct ContentView: View {
       option("返回视频", "arrow.uturn.backward") { store.open(nil) }
     case .account:
       Text("抖音账号").font(.title2.bold())
-      if store.logged {
-        Text("当前设备已登录").foregroundStyle(mintTV)
+      if let qr = store.qr {
+        Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
+          .frame(width: 350, height: 350).padding(24).background(Color.white).cornerRadius(20)
+      } else if store.account == .verified {
+        Image(systemName: "checkmark.circle.fill").font(.system(size: 72)).foregroundStyle(mintTV)
+        if !store.nickname.isEmpty { Text(store.nickname).font(.title3.bold()).lineLimit(2) }
+      } else if store.account != .failed && store.account != .unknown {
+        ProgressView()
+      }
+      Text(store.accountText).font(.system(size: 30, weight: .medium))
+        .foregroundColor(store.account == .verified ? mintTV : .white)
+        .fixedSize(horizontal: false, vertical: true)
+      if store.account == .verified || store.account == .unknown {
+        Text(store.sessionSaved ? "登录信息已保存到此设备" : "钥匙串保存失败，重新打开应用后可能需要再次登录")
+          .font(.system(size: 25)).foregroundStyle(.secondary)
+        if store.account == .unknown {
+          option("重新验证", "arrow.clockwise") { store.verifyAccount() }
+        }
+        option("继续观看", "play") { store.open(nil) }
         option("返回首页", "house") { store.open(.home) }
         option("退出登录", "rectangle.portrait.and.arrow.right") { store.logout() }
       } else {
-        if let qr = store.qr {
-          Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
-            .frame(width: 350, height: 350).padding(24).background(Color.white).cornerRadius(20)
+        if store.account == .failed {
+          option("重新扫码", "arrow.clockwise") { store.login() }
         }
-        Text(store.accountText).font(.system(size: 28))
-        option("刷新二维码", "arrow.clockwise") { store.login() }
         option("返回首页", "house") { store.open(.home) }
       }
     case .search:
@@ -187,16 +206,19 @@ struct ContentView: View {
 struct Playback: View {
   @ObservedObject var video: PlayerController
   let cover: String?
+  let cleanScreen: Bool
   var body: some View {
     ZStack {
       PlayerHostView(player: video.player)
-      if video.waiting && video.progress == 0, let cover, let url = URL(string: cover) {
+      if !cleanScreen && video.waiting && video.progress == 0, let cover,
+        let url = URL(string: cover)
+      {
         AsyncImage(url: url) { phase in
           if let image = phase.image { image.resizable().scaledToFit().opacity(0.74) }
         }.id(cover)
       }
       #if targetEnvironment(simulator)
-        if video.progress > 0 && !video.waiting {
+        if !cleanScreen && video.progress > 0 && !video.waiting {
           Text("播放中 · " + video.routeLabel).font(.system(size: 22)).frame(
             maxHeight: .infinity, alignment: .top
           ).padding(
@@ -211,17 +233,19 @@ struct Playback: View {
             mintTV)
           Text("按中央键重试或下滑切换").font(.system(size: 26))
         }.padding(36).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26))
-      } else if video.paused {
+      } else if !cleanScreen && video.paused {
         Image(systemName: "play.fill").accessibilityIdentifier("paused").font(.system(size: 72))
           .padding(42).background(.black.opacity(0.48), in: Circle())
-      } else if video.waiting {
+      } else if !cleanScreen && video.waiting {
         ProgressView()
       }
-      GeometryReader { g in
-        ZStack(alignment: .leading) {
-          Rectangle().fill(.white.opacity(0.16))
-          Rectangle().fill(mintTV).frame(width: g.size.width * video.progress)
-        }.frame(height: 4).frame(maxHeight: .infinity, alignment: .bottom)
+      if !cleanScreen {
+        GeometryReader { g in
+          ZStack(alignment: .leading) {
+            Rectangle().fill(.white.opacity(0.16))
+            Rectangle().fill(mintTV).frame(width: g.size.width * video.progress)
+          }.frame(height: 4).frame(maxHeight: .infinity, alignment: .bottom)
+        }
       }
     }
   }

@@ -20,7 +20,9 @@ struct Response: Decodable {
   let comments: [Comment]?
   let more: Bool?
   let logged: Bool
-  let session, qr, status, cursor, error: String?
+  let qr, status, cursor, error, nickname: String?
+  var session: String?
+  var saved: Bool?
 }
 enum CoreError: LocalizedError {
   case transport(String)

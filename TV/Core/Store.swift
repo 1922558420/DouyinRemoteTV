@@ -10,7 +10,24 @@ final class Store: ObservableObject {
   @Published var panel: Panel?
   @Published var mode = "feed"
   @Published var heading = "推荐"
-  @Published var logged = false
+  enum Account {
+    case guest, requesting, waiting, scanned, confirmed, verifying, checking, verified, unknown,
+      failed
+  }
+  @Published private(set) var account: Account = .guest
+  @Published private(set) var nickname = ""
+  @Published private(set) var sessionSaved = false
+  private var accountTask: Task<Void, Never>?
+  var logged: Bool { account == .verified || account == .unknown || account == .checking }
+  var accountLabel: String {
+    switch account {
+    case .verified: return nickname.isEmpty ? "已登录 · 管理账号" : "已登录 · " + nickname
+    case .checking: return "正在验证登录状态…"
+    case .unknown: return "账号待验证"
+    case .failed: return "未登录 · 重新扫码"
+    default: return "未登录 · 扫码登录"
+    }
+  }
   @Published var loading = false
   @Published var message = ""
   @Published var failure = ""
@@ -49,8 +66,9 @@ final class Store: ObservableObject {
       self.toast("这条暂时无法播放，已切换下一条")
     }
     Task {
-      logged = (try? await api.call("state").logged) ?? false
-      if clips.isEmpty && !loading { reset() }
+      let restored = (try? await api.call("state").logged) == true
+      if clips.isEmpty && !loading { reset(keepPanel: panel != nil) }
+      if restored && account == .guest { verifyAccount() }
     }
   }
   func toast(_ text: String) {
@@ -62,9 +80,10 @@ final class Store: ObservableObject {
     }
   }
   func reset(
-    _ stream: String = "feed", title: String = "推荐", keyword: String = "", author: String = ""
+    _ stream: String = "feed", title: String = "推荐", keyword: String = "", author: String = "",
+    keepPanel: Bool = false
   ) {
-    open(nil)
+    if !keepPanel { open(nil) }
     feedTask?.cancel()
     streamID = UUID()
     video.clear()
@@ -97,7 +116,7 @@ final class Store: ObservableObject {
       do {
         let res = try await api.call(op, args)
         guard streamID == id else { return }
-        logged = res.logged
+        if !res.logged && account == .verified { verifyAccount() }
         var known = Set(clips.map(\.id))
         let incoming = (res.clips ?? []).filter { !$0.id.isEmpty && known.insert($0.id).inserted }
         let grew = !incoming.isEmpty
@@ -183,6 +202,7 @@ final class Store: ObservableObject {
   }
   func open(_ destination: Panel?) {
     panelTask?.cancel()
+    if panel == .account && !logged && account != .failed { account = .guest }
     panel = destination
     if destination != nil { pending = false }
     qr = nil
@@ -203,7 +223,13 @@ final class Store: ObservableObject {
       hasComments = false
       loadComments()
     }
-    if destination == .account && !logged { login() }
+    if destination == .account {
+      if logged {
+        if account != .checking { verifyAccount() }
+      } else if account != .failed {
+        login()
+      }
+    }
   }
   func loadComments() {
     guard let x = clip else { return }
@@ -220,41 +246,106 @@ final class Store: ObservableObject {
       } catch { if !Task.isCancelled { commentStatus = error.localizedDescription } }
     }
   }
+  func verifyAccount(refreshFeed: Bool = false) {
+    guard !working else { return }
+    accountTask?.cancel()
+    qr = nil
+    account = .checking
+    accountText = "正在向抖音验证账号…"
+    accountTask = Task {
+      do {
+        let result = try await api.call("account")
+        try Task.checkCancellation()
+        sessionSaved = result.saved == true
+        nickname = result.nickname ?? ""
+        if !result.logged {
+          account = .failed
+          accountText = "登录已失效，请重新扫码"
+          return
+        }
+        if result.status == "verified" {
+          account = .verified
+          accountText = refreshFeed ? "登录成功" : "已登录"
+        } else {
+          account = .unknown
+          accountText = "已收到登录信息，暂时无法验证账号。请稍后重试。"
+        }
+        if refreshFeed { reset(keepPanel: true) }
+      } catch {
+        if Task.isCancelled { return }
+        account = .unknown
+        accountText = "暂时无法验证账号，请检查网络后重试"
+      }
+    }
+  }
+
   func login() {
+    guard panel == .account, account == .guest || account == .failed else { return }
     panelTask?.cancel()
+    account = .requesting
     accountText = "正在获取登录二维码…"
     qr = nil
     panelTask = Task {
       do {
         let r = try await api.call("qr")
+        if r.logged {
+          verifyAccount()
+          return
+        }
         try Task.checkCancellation()
         let raw = (r.qr ?? "").components(separatedBy: ",").last ?? ""
         guard let b = Data(base64Encoded: raw, options: .ignoreUnknownCharacters),
           let image = UIImage(data: b)
-        else {
-          accountText = "二维码暂不可用，请刷新"
-          return
-        }
+        else { throw CoreError.transport("二维码暂不可用，请重试") }
         qr = image
+        account = .waiting
         accountText = "请用抖音 App 扫码登录"
-        for _ in 0..<60 {
+        let deadline = Date().addingTimeInterval(150)
+        var finishBy: Date?
+        var consecutiveFailures = 0
+        while Date() < (finishBy ?? deadline) {
           try await Task.sleep(nanoseconds: 2_500_000_000)
           let state = try await api.call("poll")
+          // A confirmation already in flight can succeed while the drawer closes.
           if state.logged {
-            logged = true
-            if !Task.isCancelled {
-              reset()
-              toast("登录成功")
-            }
+            verifyAccount(refreshFeed: true)
             return
           }
           try Task.checkCancellation()
-          if state.status == "2" || state.status == "3" { accountText = "请在手机上确认登录" }
+          if state.status == "retry" {
+            consecutiveFailures += 1
+            if consecutiveFailures >= 3 {
+              throw CoreError.transport("无法连接抖音，未能确认登录。请检查网络后重试")
+            }
+            continue
+          }
+          consecutiveFailures = 0
+          switch state.status {
+          case "scanned" where account == .waiting:
+            qr = nil
+            account = .scanned
+            accountText = "已扫码，请在手机上确认登录"
+          case "confirmed":
+            qr = nil
+            account = .confirmed
+            accountText = "手机已确认，正在接收登录信息…"
+            if finishBy == nil { finishBy = Date().addingTimeInterval(20) }
+          case "verify":
+            qr = nil
+            account = .verifying
+            accountText = "抖音要求安全验证，请查看手机上的提示"
+          default: break
+          }
         }
-        accountText = "二维码已过期，请刷新"
-        qr = nil
+        switch account {
+        case .confirmed: throw CoreError.transport("手机已确认，但电视未收到登录信息，请重新扫码")
+        case .verifying: throw CoreError.transport("安全验证未完成，电视暂未登录")
+        case .scanned: throw CoreError.transport("等待手机确认超时，请重新扫码")
+        default: throw CoreError.transport("二维码已过期，请重新扫码")
+        }
       } catch {
         if !Task.isCancelled {
+          account = .failed
           accountText = error.localizedDescription
           qr = nil
         }
@@ -268,7 +359,10 @@ final class Store: ObservableObject {
       defer { working = false }
       do {
         _ = try await api.call("logout")
-        logged = false
+        accountTask?.cancel()
+        nickname = ""
+        account = .guest
+        sessionSaved = false
         reset()
         toast("已退出登录")
       } catch { toast(error.localizedDescription) }
