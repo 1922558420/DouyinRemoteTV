@@ -8,6 +8,7 @@ import (
 )
 
 type Request struct {
+	Exclude                                          []string
 	RequireAccount                                   bool
 	Op, Query, ID, Sec, UID, Cursor, Recent, Session string
 	Page, Attempt                                    int
@@ -118,7 +119,21 @@ func (c *Client) route(r Request) (obj, error) {
 			}
 			return obj{"status": "retry", "reason": reason}, nil
 		}
-		return obj{"clips": rows, "more": true, "cursor": str(r.Page + 1)}, nil
+		// Discard duplicates before allocating loopback media URLs. Repeated
+		// pages must not evict the links of videos still queued for playback.
+		exclude := make(map[string]bool, len(r.Exclude))
+		for _, id := range r.Exclude {
+			exclude[id] = true
+		}
+		recent := make([]string, 0, len(rows))
+		fresh := rows[:0]
+		for _, item := range rows {
+			recent = append(recent, item.ID)
+			if !exclude[item.ID] {
+				fresh = append(fresh, item)
+			}
+		}
+		return obj{"clips": fresh, "recentIDs": recent, "more": true, "cursor": str(r.Page + 1)}, nil
 	case "profile":
 		o, e = c.api("user/profile/other", "/user/"+url.PathEscape(r.Sec), map[string]string{"sec_user_id": r.Sec, "publish_video_strategy_type": "2", "personal_center_strategy": "1"}, nil)
 		if e != nil {

@@ -4,43 +4,37 @@ import UIKit
 
 struct PlayerHostView: UIViewRepresentable {
   let screen: AVPlayerLayer?
-  let ready: Bool
-  func makeUIView(context: Context) -> Surface { Surface() }
-  func updateUIView(_ view: Surface, context: Context) {
-    view.show(screen, ready: ready)
+  func makeUIView(context: Context) -> Surface {
+    let view = Surface()
+    view.backgroundColor = .black
+    return view
   }
+  func updateUIView(_ view: Surface, context: Context) { view.show(screen) }
+  static func dismantleUIView(_ view: Surface, coordinator: ()) { view.show(nil) }
+
   final class Surface: UIView {
-    private var current, previous: AVPlayerLayer?
-    func show(_ incoming: AVPlayerLayer?, ready: Bool) {
+    private var current: AVPlayerLayer?
+    func show(_ incoming: AVPlayerLayer?) {
+      guard current !== incoming else { return }
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       defer { CATransaction.commit() }
-      if current !== incoming {
-        if let current, current.isReadyForDisplay, incoming != nil {
-          previous?.removeFromSuperlayer()
-          previous = current
-        } else {
-          current?.removeFromSuperlayer()
-        }
-        current = incoming
-        if let incoming {
-          incoming.frame = bounds
-          layer.addSublayer(incoming)
-        }
+      // A portrait video leaves transparent side bars. Never keep an outgoing
+      // frame underneath them, even for a single transition.
+      current?.removeFromSuperlayer()
+      current = incoming
+      if let incoming {
+        incoming.frame = bounds
+        incoming.backgroundColor = UIColor.black.cgColor
+        layer.addSublayer(incoming)
       }
-      // Only reveal the new layer when it has a decoded frame.
-      incoming?.opacity = (ready || previous == nil) ? 1 : 0
-      if ready || incoming == nil {
-        previous?.removeFromSuperlayer()
-        previous = nil
-      }
+      assert((layer.sublayers ?? []).filter { $0 is AVPlayerLayer }.count <= 1)
     }
     override func layoutSubviews() {
       super.layoutSubviews()
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       current?.frame = bounds
-      previous?.frame = bounds
       CATransaction.commit()
     }
   }
@@ -57,6 +51,9 @@ struct RemoteView: UIViewRepresentable {
   final class Receiver: UIView {
     var send: (RemoteAction) -> Void = { _ in }
     private var hold: Timer?
+    private var horizontalKey: UIPress.PressType?
+    private var seeking = false
+    private var seekTimer: Timer?
     private var lastSwipe = 0.0
     override var canBecomeFocused: Bool { true }
     override init(frame: CGRect) {
@@ -93,6 +90,7 @@ struct RemoteView: UIViewRepresentable {
       super.didMoveToWindow()
       if window == nil {
         cancelHold()
+        cancelSeek()
       } else {
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
@@ -101,6 +99,29 @@ struct RemoteView: UIViewRepresentable {
     func cancelHold() {
       hold?.invalidate()
       hold = nil
+    }
+    private func cancelSeek() {
+      seekTimer?.invalidate()
+      seekTimer = nil
+      horizontalKey = nil
+      seeking = false
+    }
+    private func beginSeek(_ key: UIPress.PressType) {
+      guard horizontalKey != key else { return }
+      cancelSeek()
+      horizontalKey = key
+      seekTimer = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] timer in
+        Task { @MainActor in
+          guard let self, self.horizontalKey == key, self.window != nil,
+            self.seekTimer === timer
+          else {
+            timer.invalidate()
+            return
+          }
+          self.seeking = true
+          self.send(key == .rightArrow ? .seekForward : .seekBackward)
+        }
+      }
     }
     private func navigate(_ event: RemoteAction) {
       let now = CACurrentMediaTime()
@@ -123,8 +144,7 @@ struct RemoteView: UIViewRepresentable {
       switch key {
       case .upArrow: navigate(.up)
       case .downArrow: navigate(.down)
-      case .leftArrow: navigate(.left)
-      case .rightArrow: navigate(.right)
+      case .leftArrow, .rightArrow: beginSeek(key)
       case .playPause: send(.toggle)
       case .select:
         cancelHold()
@@ -147,12 +167,18 @@ struct RemoteView: UIViewRepresentable {
           send(.toggle)
         }
       case .menu: send(.back)
-      case .upArrow, .downArrow, .leftArrow, .rightArrow, .playPause: break
+      case .leftArrow, .rightArrow:
+        guard let key = horizontalKey, key == presses.first?.type else { return }
+        let tap = !seeking
+        cancelSeek()
+        if tap { navigate(key == .rightArrow ? .right : .left) }
+      case .upArrow, .downArrow, .playPause: break
       default: super.pressesEnded(presses, with: event)
       }
     }
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       cancelHold()
+      cancelSeek()
       super.pressesCancelled(presses, with: event)
     }
   }

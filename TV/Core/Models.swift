@@ -17,6 +17,7 @@ struct Profile: Decodable {
 struct Response: Decodable {
   let profile: Profile?
   let clips: [Clip]?
+  let recentIDs: [String]?
   let comments: [Comment]?
   let more: Bool?
   let logged: Bool
@@ -33,8 +34,8 @@ enum CoreError: LocalizedError {
     }
   }
 }
-enum Panel: Equatable { case home, account, actions, comments, search, author }
-enum RemoteAction { case up, down, left, right, toggle, options, back }
+enum Panel: Equatable { case home, account, actions, speeds, comments, search, author }
+enum RemoteAction { case up, down, left, right, toggle, options, back, seekForward, seekBackward }
 
 // Keep only recommendation IDs that reached the screen, never signed URLs or profile data.
 struct FeedHistory {

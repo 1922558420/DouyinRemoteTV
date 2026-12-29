@@ -5,8 +5,60 @@ import UIKit
 @MainActor
 final class PlayerController: ObservableObject {
   private var player: AVPlayer?
+  static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
+  static func label(_ rate: Float) -> String {
+    String(format: "%g×", Double(rate))
+  }
+  @Published private(set) var speed: Float = {
+    let stored = UserDefaults.standard.float(forKey: "playback.speed")
+    return PlayerController.speeds.contains(stored) ? stored : 1
+  }()
+  private var seekTarget: Double?
+  private var seekSerial = 0
+  func setSpeed(_ rate: Float) {
+    guard Self.speeds.contains(rate) else { return }
+    speed = rate
+    UserDefaults.standard.set(rate, forKey: "playback.speed")
+    player?.defaultRate = rate
+    if !paused && !suspended && !failed { player?.rate = rate }
+  }
+  private func clock(_ seconds: Double) -> String {
+    let total = Int(seconds)
+    return String(format: "%d:%02d", total / 60, total % 60)
+  }
+  func seek(by delta: Double) -> String? {
+    guard !failed, let p = player, let item = p.currentItem, item.status == .readyToPlay,
+      item.duration.seconds.isFinite, item.duration.seconds > 0
+    else { return nil }
+    let duration = item.duration.seconds
+    let origin = seekTarget ?? p.currentTime().seconds
+    guard origin.isFinite else { return nil }
+    let target = max(0, min(duration - 0.25, origin + delta))
+    seekTarget = target
+    progress = target / duration
+    stalledTicks = 0
+    seekSerial += 1
+    let serial = seekSerial
+    let tolerance = CMTime(seconds: 0.12, preferredTimescale: 600)
+    p.seek(
+      to: CMTime(seconds: target, preferredTimescale: 600),
+      toleranceBefore: tolerance, toleranceAfter: tolerance
+    ) { [weak self, weak p] _ in
+      Task { @MainActor in
+        guard let self, let p, self.player === p, self.seekSerial == serial else { return }
+        self.seekTarget = nil
+        self.suspend(self.suspended)
+      }
+    }
+    return clock(target) + " / " + clock(duration)
+  }
   @Published private(set) var screen: AVPlayerLayer?
   @Published private(set) var hasFrame = false
+  #if DEBUG && targetEnvironment(simulator)
+    private var selectedAt = 0.0
+    private var initialState = ""
+    var actualRate: Float { player?.rate ?? 0 }
+  #endif
   var didDisplay: ((String) -> Void)?
   private var stalledTicks = 0
   @Published var waiting = false
@@ -38,6 +90,37 @@ final class PlayerController: ObservableObject {
   }
   private var queue: [String: AVPlayer] = [:]
   private var current: Clip?
+  private var preparedIndex: [String: Int] = [:]
+  private var standby: [String: AVPlayer] = [:]
+  private var frameObservation: NSKeyValueObservation?
+
+  private func discard(_ candidate: AVPlayer?) {
+    candidate?.isMuted = true
+    candidate?.pause()
+    candidate?.cancelPendingPrerolls()
+    candidate?.replaceCurrentItem(with: nil)
+  }
+
+  private func buffered(_ p: AVPlayer) -> Bool {
+    guard let item = p.currentItem, item.status == .readyToPlay else { return false }
+    let at = p.currentTime().seconds
+    return item.isPlaybackLikelyToKeepUp
+      || item.loadedTimeRanges.contains {
+        let range = $0.timeRangeValue
+        return range.start.seconds <= at + 0.05 && range.end.seconds - at >= 0.35
+      }
+  }
+
+  private func showFrame(_ layer: AVPlayerLayer, clip: Clip) {
+    guard screen === layer, layer.isReadyForDisplay, !hasFrame, !failed else { return }
+    hasFrame = true
+    player?.isMuted = false
+    didDisplay?(clip.id)
+    #if DEBUG && targetEnvironment(simulator)
+      routeLabel +=
+        " " + initialState + String(format: " 首帧%.2fs", CACurrentMediaTime() - selectedAt)
+    #endif
+  }
 
   var unavailable: ((String) -> Void)?
   private var monitor: Task<Void, Never>?
@@ -57,7 +140,9 @@ final class PlayerController: ObservableObject {
       : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
     let item = AVPlayerItem(asset: asset)
     item.preferredForwardBufferDuration = 4
+    item.audioTimePitchAlgorithm = .timeDomain
     let p = AVPlayer(playerItem: item)
+    p.defaultRate = speed
     p.isMuted = true
     p.automaticallyWaitsToMinimizeStalling = true
     p.actionAtItemEnd = .none
@@ -70,34 +155,77 @@ final class PlayerController: ObservableObject {
     let ids = Set(wanted.map(\.id))
     for id in Array(queue.keys) where !ids.contains(id) {
       let p = queue.removeValue(forKey: id)
-      p?.pause()
-      p?.cancelPendingPrerolls()
-      // Keep at most one paused outgoing frame until its successor is visible.
-      if p !== player { p?.replaceCurrentItem(with: nil) }
+      preparedIndex[id] = nil
+      discard(standby.removeValue(forKey: id))
+      discard(p)
     }
     let first = clips[index]
     if first.id != current?.id {
+      #if DEBUG && targetEnvironment(simulator)
+        selectedAt = CACurrentMediaTime()
+        initialState = queue[first.id].map { buffered($0) ? "已缓冲" : "预载中" } ?? "冷启动"
+      #endif
       player?.pause()
       player?.isMuted = true
       current = first
       paused = false
       progress = 0
       stalledTicks = 0
-      play(first, 0)
+      play(first, preparedIndex.removeValue(forKey: first.id) ?? 0)
     }
     for clip in wanted.dropFirst() where queue[clip.id] == nil {
-      let p = make(clip, 0)
-      p.currentItem?.preferredForwardBufferDuration = 2
-      queue[clip.id] = p
-      Task { [weak self, weak p] in
-        for _ in 0..<80 {
-          guard let p, let self, self.queue[clip.id] === p, self.player !== p else { return }
-          if p.status == .readyToPlay && p.currentItem?.status == .readyToPlay {
-            p.preroll(atRate: 1, completionHandler: { _ in })
+      prepare(clip, index: 0)
+    }
+  }
+  private func prepare(_ clip: Clip, index: Int) {
+    let p = make(clip, index)
+    p.currentItem?.preferredForwardBufferDuration = 2
+    queue[clip.id] = p
+    preparedIndex[clip.id] = index
+    Task { [weak self, weak p] in
+      var prerollStarted = false
+      for tick in 0..<80 {
+        guard let p, let self, self.queue[clip.id] === p, self.player !== p else { return }
+        let broken = p.status == .failed || p.currentItem?.status == .failed
+        if !broken && !prerollStarted && p.status == .readyToPlay
+          && p.currentItem?.status == .readyToPlay
+        {
+          prerollStarted = true
+          p.preroll(atRate: self.speed, completionHandler: { _ in })
+        }
+        if self.buffered(p) && !broken {
+          self.discard(self.standby.removeValue(forKey: clip.id))
+          return
+        }
+        // Race one backup only for a slow preload. The foreground monitor takes
+        // over the very same request if the user swipes before it finishes.
+        if index + 1 < clip.URLs.count {
+          if broken && self.standby[clip.id] == nil {
+            self.discard(p)
+            self.prepare(clip, index: index + 1)
             return
           }
-          try? await Task.sleep(nanoseconds: 150_000_000)
+          if tick == 7 {
+            let backup = self.make(clip, index + 1)
+            backup.currentItem?.preferredForwardBufferDuration = 2
+            self.standby[clip.id] = backup
+          }
+          if let backup = self.standby[clip.id] {
+            if broken || self.buffered(backup) {
+              self.discard(p)
+              self.queue[clip.id] = self.standby.removeValue(forKey: clip.id)
+              self.preparedIndex[clip.id] = index + 1
+              if backup.status == .readyToPlay && backup.currentItem?.status == .readyToPlay {
+                backup.preroll(atRate: self.speed, completionHandler: { _ in })
+              }
+              return
+            }
+            if backup.status == .failed || backup.currentItem?.status == .failed {
+              self.discard(self.standby.removeValue(forKey: clip.id))
+            }
+          }
         }
+        try? await Task.sleep(nanoseconds: 150_000_000)
       }
     }
   }
@@ -105,12 +233,18 @@ final class PlayerController: ObservableObject {
     monitor?.cancel()
     if let t = endToken { NotificationCenter.default.removeObserver(t) }
     endToken = nil
+    frameObservation = nil
+    for p in standby.values { discard(p) }
+    standby.removeAll()
     for p in queue.values {
       p.pause()
       p.cancelPendingPrerolls()
       p.replaceCurrentItem(with: nil)
     }
     queue.removeAll()
+    preparedIndex.removeAll()
+    seekSerial += 1
+    seekTarget = nil
     player = nil
     screen = nil
     hasFrame = false
@@ -124,7 +258,12 @@ final class PlayerController: ObservableObject {
   func suspend(_ flag: Bool) {
     suspended = flag
     UIApplication.shared.isIdleTimerDisabled = !flag && !paused && current != nil
-    if flag || paused { player?.pause() } else if !failed { player?.play() }
+    if flag || paused {
+      player?.pause()
+    } else if !failed {
+      player?.defaultRate = speed
+      player?.play()
+    }
   }
   func toggle() {
     if failed, let x = current {
@@ -140,24 +279,35 @@ final class PlayerController: ObservableObject {
     monitor?.cancel()
     if let t = endToken { NotificationCenter.default.removeObserver(t) }
 
+    seekSerial += 1
+    seekTarget = nil
     let p = queue[clip.id] ?? make(clip, index)
     queue[clip.id] = p
     p.cancelPendingPrerolls()
     p.isMuted = true
-    p.currentItem?.preferredForwardBufferDuration = 6
+    p.defaultRate = speed
+    p.currentItem?.preferredForwardBufferDuration = 2
     routeLabel = clip.URLs[index].hasPrefix("http://127.0.0.1:") ? "本机" : "直连"
     failureReason = ""
     player = p
     hasFrame = false
-    screen = AVPlayerLayer(player: p)
+    let layer = AVPlayerLayer(player: p)
+    screen = layer
     waiting = true
     failed = false
+    frameObservation = layer.observe(\.isReadyForDisplay, options: [.initial, .new]) {
+      [weak self] layer, _ in
+      Task { @MainActor [weak layer] in
+        if let layer { self?.showFrame(layer, clip: clip) }
+      }
+    }
     suspend(suspended)
+    if !paused && !suspended && buffered(p) { p.playImmediately(atRate: speed) }
     endToken = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main
     ) { [weak self, weak p] _ in
       Task { @MainActor in
-        guard let self, let p, self.player === p else { return }
+        guard let self, let p, self.player === p, self.seekTarget == nil else { return }
         p.seek(to: .zero)
         self.suspend(self.suspended)
       }
@@ -165,7 +315,7 @@ final class PlayerController: ObservableObject {
     monitor = Task { [weak self, weak p] in
       var stalled = 0
       var lastTime = 0.0
-      var alternative: AVPlayer?
+      var alternative = self?.standby.removeValue(forKey: clip.id)
       var alternateIndex = index + 1
       var alternateStart = 0
       defer {
@@ -182,23 +332,22 @@ final class PlayerController: ObservableObject {
         let duration = p.currentItem?.duration.seconds ?? 0
         let elapsed = p.currentTime().seconds
         let visible = self.screen?.isReadyForDisplay == true
-        if visible && !self.hasFrame {
-          p.isMuted = false
-          self.hasFrame = true
-          self.didDisplay?(clip.id)
-        }
+        if visible && !self.hasFrame, let layer = self.screen { self.showFrame(layer, clip: clip) }
         let advancing = elapsed.isFinite && abs(elapsed - lastTime) > 0.01
         lastTime = elapsed
         let playing = visible && advancing && p.timeControlStatus == .playing
         self.waiting = !playing
         self.stalledTicks = playing ? 0 : self.stalledTicks + 1
-        if duration.isFinite && duration > 0 && elapsed.isFinite {
+        if self.seekTarget == nil && duration.isFinite && duration > 0 && elapsed.isFinite {
           self.progress = min(1, max(0, elapsed / duration))
         }
         stalled = playing ? 0 : stalled + 1
         // Keep the first connection alive while the next rendition buffers.
         if playing {
-          alternative?.pause()
+          if p.currentItem?.preferredForwardBufferDuration == 2 {
+            p.currentItem?.preferredForwardBufferDuration = 6
+          }
+          self.discard(alternative)
           alternative = nil
           alternateIndex = index + 1
           continue
@@ -216,13 +365,9 @@ final class PlayerController: ObservableObject {
           self.unavailable?(clip.id)
           return
         }
-        if let item = p.currentItem, item.status == .readyToPlay, stalled.isMultiple(of: 4),
-          item.loadedTimeRanges.contains(where: {
-            let range = $0.timeRangeValue
-            return range.start.seconds <= elapsed + 0.05 && range.end.seconds - elapsed > 0.7
-          })
+        if (stalled == 1 || stalled.isMultiple(of: 4)) && self.buffered(p) && self.seekTarget == nil
         {
-          p.playImmediately(atRate: 1)
+          p.playImmediately(atRate: self.speed)
         }
         if let a = alternative, a.currentItem?.status == .failed || a.status == .failed {
           alternative = nil
@@ -230,23 +375,27 @@ final class PlayerController: ObservableObject {
         }
         // Keep the primary request alive until another address is usable.
         // If a backup also hangs, try the next one without tearing down the layer.
-        if let a = alternative, !broken, a.currentItem?.status != .readyToPlay,
-          stalled - alternateStart >= 12, alternateIndex + 1 < clip.URLs.count
+        if let a = alternative, !broken, !self.buffered(a),
+          stalled - alternateStart >= 8, alternateIndex + 1 < clip.URLs.count
         {
           a.replaceCurrentItem(with: nil)
           alternative = nil
           alternateIndex += 1
         }
-        if (stalled >= 5 || broken) && alternative == nil && alternateIndex < clip.URLs.count {
+        if (stalled >= (self.hasFrame ? 5 : 3) || broken) && alternative == nil
+          && alternateIndex < clip.URLs.count
+        {
           let a = self.make(clip, alternateIndex)
           a.currentItem?.preferredForwardBufferDuration = 2
           alternative = a
           alternateStart = stalled
         }
-        if let a = alternative, a.currentItem?.status == .readyToPlay || broken {
+        if let a = alternative, self.buffered(a) || broken {
           p.pause()
-          if self.hasFrame && elapsed.isFinite && elapsed > 1 {
-            a.seek(to: p.currentTime(), completionHandler: { _ in })
+          let resumeAt = self.seekTarget ?? elapsed
+          if resumeAt.isFinite && resumeAt > 1 {
+            a.seek(
+              to: CMTime(seconds: resumeAt, preferredTimescale: 600), completionHandler: { _ in })
           }
           self.queue[clip.id] = a
           alternative = nil

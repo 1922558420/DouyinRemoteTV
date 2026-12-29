@@ -96,6 +96,11 @@ final class Store: ObservableObject {
   private var empty = 0
   private var more = true
   @Published private(set) var pending = false
+  // Queue metadata separately from the two AVPlayers that actually pre-buffer media.
+  private var ahead: Int { max(0, clips.count - index - 1) }
+  private var recentPageIDs: [String] = []
+  private var refillTask: Task<Void, Never>?
+  private var refillFailures = 0
   private var consecutiveSkips = 0
   private var began = false
   private var toastTask, panelTask, feedTask: Task<Void, Never>?
@@ -145,6 +150,10 @@ final class Store: ObservableObject {
   ) {
     if !keepPanel { open(nil) }
     feedTask?.cancel()
+    refillTask?.cancel()
+    refillTask = nil
+    recentPageIDs.removeAll()
+    refillFailures = 0
     streamID = UUID()
     // Do not tear down playback while a replacement page is still in flight.
     let replacing =
@@ -191,10 +200,18 @@ final class Store: ObservableObject {
       params["RequireAccount"] = member
       let seen = history.seen
       params["Page"] = history.nextRefresh()
-      params["Recent"] = seen.suffix(20).joined(separator: ",")
+      let excluded = known.union(seen)
+      params["Exclude"] = Array(excluded)
+      // The latest returned page (including queued videos) should not be
+      // recommended again on the next pull. Watched history remains separate.
+      let recent = seen.suffix(20).filter { !recentPageIDs.contains($0) } + recentPageIDs
+      params["Recent"] = recent.suffix(20).joined(separator: ",")
       let response = try await api.call(op, params)
       try Task.checkCancellation()
-      let excluded = known.union(seen)
+      if let received = response.recentIDs {
+        recentPageIDs.removeAll { received.contains($0) }
+        recentPageIDs = Array((recentPageIDs + received).suffix(20))
+      }
       if response.clips?.contains(where: { !excluded.contains($0.id) }) == true {
         return response
       }
@@ -203,12 +220,33 @@ final class Store: ObservableObject {
     throw CoreError.transport(reason + "，请稍后重试")
   }
 
+  // Refill immediately after the first page, then top up as the user watches.
+  // A single timer and a single in-flight page keep rapid swipes from piling up requests.
+  func refillIfNeeded() {
+    guard active, panel == nil, clip != nil, more, !loading, refillTask == nil,
+      ahead < (recommendations ? 24 : 4), refillFailures < 3
+    else { return }
+    let id = streamID
+    let delay = refillFailures == 0 ? 1 : 4 * refillFailures
+    refillTask = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+      guard let self, self.streamID == id else { return }
+      self.refillTask = nil
+      guard self.active, self.panel == nil, self.ahead < (self.recommendations ? 24 : 4) else {
+        return
+      }
+      self.load()
+    }
+  }
+
   func load(replacing: Bool = false) {
     guard more && !loading else { return }
     if recommendations && account == .unknown {
       if clips.isEmpty || pending { verifyAccount(refreshFeed: true) }
       return
     }
+    refillTask?.cancel()
+    refillTask = nil
     let id = streamID
     loading = true
     loadingText = memberFeed ? "正在加载你的推荐…" : "正在加载视频…"
@@ -244,6 +282,7 @@ final class Store: ObservableObject {
         page += 1
         cursor = res.cursor ?? "0"
         loading = false
+        if grew { refillFailures = 0 }
         if pending && grew {
           index += 1
           pending = false
@@ -257,13 +296,13 @@ final class Store: ObservableObject {
             toast("暂时没有更多视频")
           }
         }
-        if more && (clips.count - index <= 4 || pending) {
-          try await Task.sleep(nanoseconds: 1_000_000_000)
-          if streamID == id && !loading && clips.count - index <= 4 { load() }
-        }
+        refillIfNeeded()
       } catch {
         guard streamID == id && !Task.isCancelled else { return }
-        if memberFeed && account == .verified { verifyAccount() }
+        // A slow or duplicate page is not a reason to invalidate the account.
+        if memberFeed && account == .verified && error.localizedDescription.contains("登录已失效") {
+          verifyAccount()
+        }
         loading = false
         pending = false
         if clips.isEmpty {
@@ -272,6 +311,10 @@ final class Store: ObservableObject {
           toast("刷新暂未成功，继续播放原来的视频")
         } else if index == clips.count - 1 {
           toast("加载失败，下滑重试")
+        }
+        if recommendations && !clips.isEmpty && !replacing {
+          refillFailures += 1
+          refillIfNeeded()
         }
       }
     }
@@ -286,7 +329,8 @@ final class Store: ObservableObject {
         index -= 25
       }
       video.update(clips, index)
-      if clips.count - index <= 6 { load() }
+      if delta > 0 && refillFailures >= 3 { refillFailures = 0 }
+      if ahead <= 3 && refillFailures == 0 { load() } else { refillIfNeeded() }
     } else if delta > 0 {
       if !more && !recommendations {
         toast("已经是最后一条")
@@ -297,6 +341,7 @@ final class Store: ObservableObject {
         empty = 0
       }
       pending = clip != nil
+      refillFailures = 0
       load()
     } else {
       toast("已经是第一条")
@@ -317,6 +362,8 @@ final class Store: ObservableObject {
           reset(mode, title: heading, keyword: query, author: sec)
         }
       }
+    case .seekForward: seek(10)
+    case .seekBackward: seek(-10)
     case .up: move(-1)
     case .down:
       consecutiveSkips = 0
@@ -326,6 +373,16 @@ final class Store: ObservableObject {
     case .right: if clip != nil { open(.comments) }
     }
   }
+  func seek(_ seconds: Double) {
+    guard clip != nil else { return }
+    if panel != nil { open(nil) }
+    pending = false
+    if let position = video.seek(by: seconds) {
+      toast((seconds > 0 ? "快进" : "快退") + "  ·  " + position)
+    } else {
+      toast("视频还在加载，请稍后再试")
+    }
+  }
   func open(_ destination: Panel?) {
     panelTask?.cancel()
     browser?.stop()
@@ -333,6 +390,7 @@ final class Store: ObservableObject {
     if panel == .account && !hasSession && account != .failed { account = .guest }
     canCheckLogin = false
     panel = destination
+    if destination == nil { refillIfNeeded() }
     if destination != nil { pending = false }
     qr = nil
     video.suspend(!active || destination != nil)
@@ -383,6 +441,8 @@ final class Store: ObservableObject {
     if switching {
       // Invalidate both the old queue and any in-flight prefetch before changing identity.
       feedTask?.cancel()
+      refillTask?.cancel()
+      refillTask = nil
       streamID = UUID()
       video.clear()
       clips = []

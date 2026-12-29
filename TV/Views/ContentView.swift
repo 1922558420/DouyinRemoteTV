@@ -50,7 +50,7 @@ struct ContentView: View {
       } else if let panel = store.panel {
         HStack(spacing: 0) {
           Color.black.opacity(0.44)
-          VStack(alignment: .leading, spacing: 27) { drawer(panel) }
+          VStack(alignment: .leading, spacing: panel == .actions ? 19 : 27) { drawer(panel) }
             .padding(.horizontal, 65).padding(.vertical, 72)
             .frame(width: panel == .comments ? 810 : 680, alignment: .leading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
@@ -58,7 +58,9 @@ struct ContentView: View {
             .id(panel)
         }
         .onExitCommand {
-          if panel == .search || panel == .account {
+          if panel == .speeds {
+            store.open(.actions)
+          } else if panel == .search || panel == .account {
             store.open(.home)
           } else {
             store.open(nil)
@@ -80,6 +82,7 @@ struct ContentView: View {
       .onChange(of: phase) { value in
         store.active = value == .active
         store.video.suspend(!store.active || store.panel != nil)
+        if store.active { store.refillIfNeeded() }
       }
   }
   func option(_ text: String, _ icon: String, _ run: @escaping () -> Void) -> some View {
@@ -89,6 +92,15 @@ struct ContentView: View {
         Text(text).lineLimit(1)
         Spacer()
       }.font(.system(size: 32, weight: .medium)).frame(height: 54)
+    }
+  }
+  func seekButton(forward: Bool) -> some View {
+    Button { store.seek(forward ? 10 : -10) } label: {
+      HStack(spacing: 12) {
+        Image(systemName: forward ? "goforward.10" : "gobackward.10")
+        Text(forward ? "快进 10 秒" : "快退 10 秒").lineLimit(1).minimumScaleFactor(0.8)
+      }.font(.system(size: 28, weight: .medium)).frame(maxWidth: .infinity)
+        .frame(height: 54)
     }
   }
   @ViewBuilder func drawer(_ panel: Panel) -> some View {
@@ -109,7 +121,8 @@ struct ContentView: View {
       VStack(alignment: .leading, spacing: 12) {
         Text("上滑上一条　下滑下一条")
         Text("左滑看作者　右滑看评论")
-        Text("点按播放或暂停　长按可清屏或互动")
+        Text("长按左右键快退或快进 10 秒")
+        Text("长按中央键可清屏、调倍速或互动")
       }.font(.system(size: 25)).foregroundStyle(.secondary)
     case .author:
       if let x = store.clip {
@@ -139,13 +152,35 @@ struct ContentView: View {
         }
         option("返回视频", "arrow.uturn.backward") { store.open(nil) }
       }
+    case .speeds:
+      Text("播放速度").font(.title2.bold())
+      ForEach(PlayerController.speeds, id: \.self) { rate in
+        option(
+          PlayerController.label(rate),
+          rate == store.video.speed ? "checkmark.circle.fill" : "circle"
+        ) {
+          store.video.setSpeed(rate)
+          store.open(nil)
+          store.toast("播放速度  " + PlayerController.label(rate))
+        }
+      }
+      Text("切换视频后保留当前倍速").font(.system(size: 25)).foregroundStyle(.secondary)
     case .actions:
       if let x = store.clip {
         Text(x.Author.isEmpty ? "抖音" : "@" + x.Author).font(.title3.bold()).lineLimit(1)
-        Text(x.Title).lineLimit(3).font(.system(size: 27)).foregroundStyle(.secondary)
+        if !x.Title.isEmpty {
+          Text(x.Title).lineLimit(1).font(.system(size: 27)).foregroundStyle(.secondary)
+        }
         option(cleanScreen ? "退出清屏" : "清屏", cleanScreen ? "eye" : "eye.slash") {
           cleanScreen.toggle()
           store.open(nil)
+        }
+        option("倍速  ·  " + PlayerController.label(store.video.speed), "speedometer") {
+          store.open(.speeds)
+        }
+        HStack(spacing: 24) {
+          seekButton(forward: false)
+          seekButton(forward: true)
         }
         option(x.Liked ? "取消点赞" : "点赞", x.Liked ? "heart.fill" : "heart") {
           store.interact("like", !x.Liked)
@@ -237,21 +272,25 @@ struct Playback: View {
   let cleanScreen: Bool
   var body: some View {
     ZStack {
-      PlayerHostView(screen: video.screen, ready: video.hasFrame)
-      if !cleanScreen && video.waiting && video.progress == 0, let cover,
+      PlayerHostView(screen: video.screen)
+      if !cleanScreen && !video.hasFrame && !video.failed, let cover,
         let url = URL(string: cover)
       {
-        AsyncImage(url: url) { phase in
-          if let image = phase.image { image.resizable().scaledToFit().opacity(0.74) }
-        }.id(cover)
+        ZStack {
+          Color.black
+          AsyncImage(url: url) { phase in
+            if let image = phase.image { image.resizable().scaledToFit() }
+          }.id(cover)
+        }.transition(.identity)
       }
-      #if targetEnvironment(simulator)
+      #if DEBUG && targetEnvironment(simulator)
         if !cleanScreen && video.progress > 0 && !video.waiting {
           Text("播放中 · " + video.routeLabel).font(.system(size: 22)).frame(
             maxHeight: .infinity, alignment: .top
           ).padding(
             .top, 64
           ).accessibilityIdentifier("position")
+            .accessibilityValue(String(video.actualRate))
         }
       #endif
       if video.failed {
@@ -262,7 +301,9 @@ struct Playback: View {
           Text("按中央键重试或下滑切换").font(.system(size: 26))
         }.padding(36).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26))
       } else if !cleanScreen && video.paused {
-        Image(systemName: "play.fill").accessibilityIdentifier("paused").font(.system(size: 72))
+        Image(systemName: "play.fill").accessibilityIdentifier("paused").accessibilityValue(
+          String(video.progress)
+        ).font(.system(size: 72))
           .padding(42).background(.black.opacity(0.48), in: Circle())
       } else if !cleanScreen && video.waiting {
         ProgressView()

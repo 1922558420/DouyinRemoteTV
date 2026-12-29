@@ -152,3 +152,27 @@ func TestSignedInFeedNeverFallsBack(t *testing.T) {
 		t.Fatal("wrong number of requests")
 	}
 }
+
+func TestFeedFiltersWatchedAndQueuedBeforeAttachingMedia(t *testing.T) {
+	c := New()
+	c.started = time.Now()
+	c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("recent_gid") != "1,2" {
+			t.Error("missing recent queue")
+		}
+		return loginReply(r, `{"aweme_list":[{"aweme_id":"1","video":{"play_addr":{"url_list":["https://v.douyinvod.com/1"]}}},{"aweme_id":"2","video":{"play_addr":{"url_list":["https://v.douyinvod.com/2"]}}},{"aweme_id":"3","video":{"play_addr":{"url_list":["https://v.douyinvod.com/3"]}}}]}`), nil
+	})
+	for _, exclude := range [][]string{{"1", "2"}, {"1", "2", "3"}} {
+		res, err := c.route(Request{Op: "feed", Recent: "1,2", Exclude: exclude})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := res["clips"].([]*Clip)
+		if len(rows) != 3-len(exclude) || len(rows) > 0 && rows[0].ID != "3" {
+			t.Fatal("wrong page")
+		}
+		if strings.Join(res["recentIDs"].([]string), ",") != "1,2,3" {
+			t.Fatal("lost recent ids")
+		}
+	}
+}

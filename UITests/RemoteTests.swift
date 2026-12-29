@@ -10,6 +10,7 @@ final class RemoteTests: XCTestCase {
   }
 
   func testPlaybackAndNavigation() {
+    continueAfterFailure = false
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
     app.launch()
@@ -31,6 +32,36 @@ final class RemoteTests: XCTestCase {
     remote.press(.select)
     XCTAssertTrue(app.images["paused"].waitForExistence(timeout: 3))
     capture("normal")
+    let paused = app.images["paused"]
+    func progress() -> Double {
+      Double(paused.value as? String ?? "") ?? -1
+    }
+    remote.press(.left, forDuration: 0.75)
+    usleep(350000)
+    XCTAssertTrue(paused.exists)
+    let start = progress()
+    XCTAssertGreaterThanOrEqual(start, 0)
+    remote.press(.right, forDuration: 0.75)
+    usleep(350000)
+    XCTAssertTrue(paused.exists)
+    XCTAssertGreaterThan(progress(), start)
+    remote.press(.left, forDuration: 0.75)
+    usleep(350000)
+    XCTAssertEqual(progress(), start, accuracy: 0.06)
+    remote.press(.select, forDuration: 0.85)
+    XCTAssertTrue(app.buttons["快进 10 秒"].waitForExistence(timeout: 4))
+    remote.press(.down)
+    remote.press(.select)
+    XCTAssertTrue(app.staticTexts["播放速度"].waitForExistence(timeout: 4))
+    capture("speed")
+    for _ in 0..<3 { remote.press(.down) }
+    remote.press(.select)
+    XCTAssertTrue(paused.waitForExistence(timeout: 4))
+    remote.press(.select)
+    XCTAssertTrue(play.waitForExistence(timeout: 25))
+    XCTAssertEqual(play.value as? String, "1.25")
+    print("Seek and actual playback rate passed")
+    remote.press(.select)
     remote.press(.select, forDuration: 0.85)
     XCTAssertTrue(app.buttons["清屏"].waitForExistence(timeout: 4))
     capture("menu")
@@ -51,6 +82,8 @@ final class RemoteTests: XCTestCase {
     remote.press(.select)
     XCTAssertTrue(clip.waitForExistence(timeout: 4))
     XCTAssertNotEqual(first, clip.value as? String)
+    XCTAssertTrue(play.waitForExistence(timeout: 25))
+    XCTAssertEqual(play.value as? String, "1.25")
     remote.press(.up)
     sleep(1)
     XCTAssertEqual(first, clip.value as? String)
@@ -91,30 +124,49 @@ final class RemoteTests: XCTestCase {
       guard let old = clip.value as? String else { return nil }
       remote.press(.down)
       let deadline = Date().addingTimeInterval(30)
+      let began = Date()
+      var selected: TimeInterval?
       while Date() < deadline {
         usleep(400000)
-        if clip.exists, let id = clip.value as? String, !id.isEmpty, id != old,
-          play.exists, clip.value as? String == id
-        {
-          return id
+        if clip.exists, let id = clip.value as? String, !id.isEmpty, id != old {
+          if selected == nil { selected = Date().timeIntervalSince(began) }
+          if play.exists, clip.value as? String == id {
+            print(String(format: "Selection observed %.2fs", selected ?? 0))
+            return id
+          }
         }
       }
       return nil
     }
     // Cross a typical page boundary and check actual playback, not just feed metadata.
     var ids = Set([first ?? ""])
-    for i in 1...17 {
+    for i in 1...34 {
+      let began = Date()
       guard let current = nextPlayingClip() else {
         XCTFail("Playback did not start at index \(i)")
         break
       }
       XCTAssertTrue(ids.insert(current).inserted, "Repeated clip at index \(i)")
-      print("Playback advanced to item \(i+1) " + play.label)
+      print(
+        "Playback advanced to item \(i+1) " + play.label
+          + String(format: " %.2fs", Date().timeIntervalSince(began)))
     }
+    // Change direction while new players and their covers are still loading.
+    let beforeBurst = clip.value as? String
+    for _ in 0..<5 {
+      remote.press(.down)
+      remote.press(.up)
+    }
+    remote.press(.down)
+    XCTAssertTrue(play.waitForExistence(timeout: 15))
+    XCTAssertNotEqual(beforeBurst, clip.value as? String)
+    XCTAssertEqual(play.value as? String, "1.25")
+    print("Rapid reversals passed")
     app.terminate()
     app.launch()
     XCTAssertTrue(play.waitForExistence(timeout: 60))
     guard let fresh = clip.value as? String else { return XCTFail("No clip on relaunch") }
+    XCTAssertEqual(play.value as? String, "1.25")
     XCTAssertFalse(ids.contains(fresh), "First clip was already watched")
     print("Relaunch showed an unseen video")
     ids.insert(fresh)
