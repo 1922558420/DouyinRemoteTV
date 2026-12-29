@@ -34,7 +34,12 @@ enum CoreError: LocalizedError {
     }
   }
 }
-enum Panel: Equatable { case home, account, actions, speeds, comments, search, author }
+enum PlaybackMode: String, CaseIterable {
+  case loop, autoplay
+  var title: String { self == .loop ? "单条循环" : "自动连播" }
+  var icon: String { self == .loop ? "repeat.1" : "play.square.stack" }
+}
+enum Panel: Equatable { case home, account, actions, speeds, playbackMode, comments, search, author }
 enum RemoteAction { case up, down, left, right, toggle, options, back, seekForward, seekBackward }
 
 // Keep only recommendation IDs that reached the screen, never signed URLs or profile data.

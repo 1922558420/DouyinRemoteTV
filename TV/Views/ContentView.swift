@@ -50,15 +50,15 @@ struct ContentView: View {
       } else if let panel = store.panel {
         HStack(spacing: 0) {
           Color.black.opacity(0.44)
-          VStack(alignment: .leading, spacing: panel == .actions ? 19 : 27) { drawer(panel) }
-            .padding(.horizontal, 65).padding(.vertical, 72)
+          VStack(alignment: .leading, spacing: panel == .actions ? 14 : 27) { drawer(panel) }
+            .padding(.horizontal, 65).padding(.vertical, panel == .actions ? 52 : 72)
             .frame(width: panel == .comments ? 810 : 680, alignment: .leading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .background(deep.opacity(0.985))
             .id(panel)
         }
         .onExitCommand {
-          if panel == .speeds {
+          if panel == .speeds || panel == .playbackMode {
             store.open(.actions)
           } else if panel == .search || panel == .account {
             store.open(.home)
@@ -122,7 +122,7 @@ struct ContentView: View {
         Text("上滑上一条　下滑下一条")
         Text("左滑看作者　右滑看评论")
         Text("长按左右键快退或快进 10 秒")
-        Text("长按中央键可清屏、调倍速或互动")
+        Text("长按中央键可清屏、调倍速或设置连播")
       }.font(.system(size: 25)).foregroundStyle(.secondary)
     case .author:
       if let x = store.clip {
@@ -152,6 +152,17 @@ struct ContentView: View {
         }
         option("返回视频", "arrow.uturn.backward") { store.open(nil) }
       }
+    case .playbackMode:
+      Text("播放模式").font(.title2.bold())
+      ForEach(PlaybackMode.allCases, id: \.self) { mode in
+        option(mode.title, store.playbackMode == mode ? "checkmark.circle.fill" : "circle") {
+          store.playbackMode = mode
+          store.open(nil)
+          store.toast("已选择" + mode.title)
+        }
+      }
+      Text("自动连播会在视频结束后播放下一条。重新打开应用时保留上次的选择。")
+        .font(.system(size: 25)).foregroundStyle(.secondary)
     case .speeds:
       Text("播放速度").font(.title2.bold())
       ForEach(PlayerController.speeds, id: \.self) { rate in
@@ -177,6 +188,9 @@ struct ContentView: View {
         }
         option("倍速  ·  " + PlayerController.label(store.video.speed), "speedometer") {
           store.open(.speeds)
+        }
+        option("播放模式  ·  " + store.playbackMode.title, store.playbackMode.icon) {
+          store.open(.playbackMode)
         }
         HStack(spacing: 24) {
           seekButton(forward: false)

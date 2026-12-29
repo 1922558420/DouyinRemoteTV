@@ -178,4 +178,68 @@ final class RemoteTests: XCTestCase {
       print("Playback after relaunch", i + 1)
     }
   }
+
+  func testPlaybackModes() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-UITestShortItems"]
+    let remote = XCUIRemote.shared
+    let clip = app.staticTexts["clip"]
+    let playing = app.staticTexts["position"]
+    let paused = app.images["paused"]
+    func openModes(current: String) {
+      remote.press(.select, forDuration: 0.85)
+      XCTAssertTrue(app.buttons["播放模式  ·  " + current].waitForExistence(timeout: 5))
+      remote.press(.down)
+      remote.press(.down)
+      remote.press(.select)
+      XCTAssertTrue(app.staticTexts["播放模式"].waitForExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["单条循环"].exists)
+      XCTAssertTrue(app.buttons["自动连播"].exists)
+    }
+    func waitForNext() {
+      let old = clip.value as? String
+      XCTAssertNotNil(old)
+      let deadline = Date().addingTimeInterval(25)
+      while Date() < deadline {
+        if let id = clip.value as? String, id != old, playing.exists { return }
+        usleep(200000)
+      }
+      XCTFail("No automatic advance after playback ended")
+    }
+    func checkLoop() {
+      let first = clip.value as? String
+      let looped = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "已循环"))
+        .firstMatch
+      XCTAssertTrue(looped.waitForExistence(timeout: 20))
+      XCTAssertEqual(first, clip.value as? String)
+    }
+
+    app.launch()
+    XCTAssertTrue(playing.waitForExistence(timeout: 75))
+    checkLoop()
+    remote.press(.select)
+    XCTAssertTrue(paused.waitForExistence(timeout: 4))
+    openModes(current: "单条循环")
+    capture("playback-modes")
+    remote.press(.down)
+    remote.press(.select)
+    XCTAssertTrue(paused.waitForExistence(timeout: 4))
+    let held = clip.value as? String
+    sleep(5)
+    XCTAssertTrue(paused.exists)
+    XCTAssertEqual(held, clip.value as? String)
+    remote.press(.select)
+    waitForNext()
+    waitForNext()
+    print("Loop, pause and two automatic advances passed")
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(playing.waitForExistence(timeout: 75))
+    waitForNext()
+    openModes(current: "自动连播")
+    remote.press(.select)
+    checkLoop()
+    print("Autoplay after relaunch and switching back to repeat passed")
+  }
 }

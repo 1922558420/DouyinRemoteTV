@@ -60,6 +60,7 @@ final class PlayerController: ObservableObject {
     var actualRate: Float { player?.rate ?? 0 }
   #endif
   var didDisplay: ((String) -> Void)?
+  var advanceAtEnd: ((String) -> Bool)?
   private var stalledTicks = 0
   @Published var waiting = false
   @Published var failed = false
@@ -126,6 +127,7 @@ final class PlayerController: ObservableObject {
   private var monitor: Task<Void, Never>?
   private var suspended = false
   private var endToken: NSObjectProtocol?
+  private var presentationID = UUID()
 
   private func make(_ clip: Clip, _ index: Int) -> AVPlayer {
     guard let url = URL(string: clip.URLs[index]) else { return AVPlayer() }
@@ -139,13 +141,19 @@ final class PlayerController: ObservableObject {
       ? AVURLAsset(url: url)
       : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
     let item = AVPlayerItem(asset: asset)
+    #if DEBUG && targetEnvironment(simulator)
+      // Exercise real end-of-item notifications even for long recommendations.
+      if ProcessInfo.processInfo.arguments.contains("-UITestShortItems") {
+        item.forwardPlaybackEndTime = CMTime(seconds: 4, preferredTimescale: 600)
+      }
+    #endif
     item.preferredForwardBufferDuration = 4
     item.audioTimePitchAlgorithm = .timeDomain
     let p = AVPlayer(playerItem: item)
     p.defaultRate = speed
     p.isMuted = true
     p.automaticallyWaitsToMinimizeStalling = true
-    p.actionAtItemEnd = .none
+    p.actionAtItemEnd = .pause
     return p
   }
 
@@ -303,11 +311,30 @@ final class PlayerController: ObservableObject {
     }
     suspend(suspended)
     if !paused && !suspended && buffered(p) { p.playImmediately(atRate: speed) }
+    let presentation = UUID()
+    presentationID = presentation
     endToken = NotificationCenter.default.addObserver(
       forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main
     ) { [weak self, weak p] _ in
       Task { @MainActor in
-        guard let self, let p, self.player === p, self.seekTarget == nil else { return }
+        // A quick swipe can reuse an AVPlayer with a different presentation.
+        guard let self, let p, self.presentationID == presentation, self.player === p,
+          self.seekTarget == nil, !self.failed
+        else { return }
+        if !self.paused && !self.suspended && self.advanceAtEnd?(clip.id) == true {
+          guard self.presentationID == presentation else { return }
+          // The next page is still loading, or this was the last result.
+          // Stay paused and ready for manual replay until a new item arrives.
+          self.paused = true
+          self.waiting = false
+        }
+        #if DEBUG && targetEnvironment(simulator)
+          if !self.paused && !self.suspended && !self.routeLabel.hasSuffix("已循环") {
+            self.routeLabel += " 已循环"
+          }
+        #endif
+        self.progress = 0
+        self.stalledTicks = 0
         p.seek(to: .zero)
         self.suspend(self.suspended)
       }

@@ -85,7 +85,14 @@ final class Store: ObservableObject {
   @Published var profileStatus = ""
   @Published var accountText = ""
   @Published var working = false
-  @Published var active = true
+  @Published var playbackMode = PlaybackMode(
+    rawValue: UserDefaults.standard.string(forKey: "playback.mode") ?? ""
+  ) ?? .loop {
+    didSet { UserDefaults.standard.set(playbackMode.rawValue, forKey: "playback.mode") }
+  }
+  @Published var active = true {
+    didSet { if !active { pending = false } }
+  }
   @Published var hint = true
   private var commentCursor = ""
   private var query = ""
@@ -113,6 +120,13 @@ final class Store: ObservableObject {
       self.consecutiveSkips = 0
       guard self.recommendations else { return }
       FeedHistory(signedIn: self.memberFeed).remember(id)
+    }
+    video.advanceAtEnd = { [weak self] id in
+      guard let self, self.playbackMode == .autoplay, self.active, self.panel == nil,
+        self.clip?.id == id
+      else { return false }
+      self.move(1)
+      return true
     }
     video.unavailable = { [weak self] id in
       guard let self, self.clip?.id == id, self.panel == nil, self.active,
@@ -354,6 +368,7 @@ final class Store: ObservableObject {
     case .options: open(clip == nil ? .home : .actions)
     case .toggle:
       if clip != nil {
+        pending = false
         video.toggle()
       } else if !loading {
         if recommendations {
