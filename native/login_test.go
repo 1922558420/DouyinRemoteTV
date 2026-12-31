@@ -215,3 +215,29 @@ func TestQRRejectAndCooldown(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedAccountCards(t *testing.T) {
+	for _, tt := range []struct{ passport, self, id, avatar string }{
+		{`{"data":{"user_id":987654321234567891,"avatar_url":"https://p3-passport.byteacctimg.com/a.jpeg"}}`, "", "uid:987654321234567891", "https://p3-passport.byteacctimg.com/a.jpeg"},
+		{`{"data":{"user_id":1}}`, `{"user":{"uid":"1","avatar_medium":{"url_list":["http://p3.douyinpic.com/pic.jpg"]}}}`, "uid:1", "https://p3.douyinpic.com/pic.jpg"},
+		{`{"data":{"user_id_str":"123","avatar_url":"https://douyinpic.com.invalid/path"}}`, `{"user":{"uid":"456","avatar_url":"https://p3.douyinpic.com/other"}}`, "uid:123", ""},
+		{`{"data":{"user_id":0,"sec_uid":"real","avatar_thumb":{"url_list":["//p3.douyinpic.com/me"]}}}`, "", "sec:real", "https://p3.douyinpic.com/me"},
+	} {
+		c := New()
+		c.set("sessionid", "dummy")
+		c.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/passport/account/info/v2/" {
+				return loginReply(r, tt.passport), nil
+			}
+			return loginReply(r, tt.self), nil
+		})
+		a := c.accountWithAvatar()
+		if a["status"] != "verified" || a["accountIDs"].([]string)[0] != tt.id {
+			t.Fatal("identity not preserved")
+		}
+		urls := a["avatars"].([]string)
+		if tt.avatar == "" && len(urls) != 0 || tt.avatar != "" && (len(urls) == 0 || urls[0] != tt.avatar) {
+			t.Fatal("incorrect avatar selection")
+		}
+	}
+}

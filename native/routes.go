@@ -8,6 +8,7 @@ import (
 )
 
 type Request struct {
+	IncludeAvatar                                    bool
 	Exclude                                          []string
 	RequireAccount                                   bool
 	Op, Query, ID, Sec, UID, Cursor, Recent, Session string
@@ -39,7 +40,7 @@ func Handle(raw string) (out string) {
 		playback.clear()
 	}
 	client := session
-	if r.Op == "feed" && !r.RequireAccount && !session.logged() {
+	if r.Op == "feed" && !r.RequireAccount {
 		client = publicFeed
 	}
 	x, e := client.route(r)
@@ -57,7 +58,7 @@ func Handle(raw string) (out string) {
 	if x == nil {
 		x = obj{}
 	}
-	x["logged"] = session.logged()
+	x["logged"] = client != publicFeed && session.logged()
 	if x["logged"] == true {
 		x["session"] = session.session()
 	}
@@ -75,6 +76,9 @@ func (c *Client) route(r Request) (obj, error) {
 		return nil, nil
 	}
 	if r.Op == "account" {
+		if r.IncludeAvatar {
+			return c.accountWithAvatar(), nil
+		}
 		return c.account(), nil
 	}
 	if r.Op == "logout" || r.Op == "state" {
@@ -167,20 +171,9 @@ func (c *Client) route(r Request) (obj, error) {
 		}
 		return obj{"comments": rows, "cursor": str(o["cursor"]), "more": yes(o["has_more"])}, nil
 	case "search":
-		p = map[string]string{"search_channel": "aweme_general", "enable_history": "1", "keyword": r.Query, "search_source": "normal_search", "query_correct_type": "1", "is_filter_search": "0", "from_group_id": "", "offset": r.Cursor, "count": "12", "need_filter_settings": "1", "list_type": "single", "disable_rs": "0", "sort_type": "0", "publish_time": "0"}
-		o, e = c.api("general/search/single", "/search/"+url.PathEscape(r.Query)+"?type=general", p, nil)
-		next = str(num(r.Cursor) + len(array(o["data"])))
+		return c.search(r)
 	case "following":
-		if !c.logged() {
-			return nil, errors.New("请先扫码登录")
-		}
-		p = map[string]string{"cursor": r.Cursor, "level": "1", "count": "20", "pull_type": "1", "refresh_type": "1", "feed_style": "0", "filter_warn": "0"}
-		if r.Cursor != "0" {
-			p["pull_type"] = "2"
-			p["refresh_type"] = "0"
-		}
-		o, e = c.api("follow/feed", "/follow", p, nil)
-		next = first(o, "cursor", "max_cursor", "min_time")
+		return c.following(r)
 	case "like", "save", "follow":
 		if !c.logged() {
 			return nil, errors.New("请先扫码登录")

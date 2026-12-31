@@ -72,6 +72,7 @@ func TestGuestIsolation(t *testing.T) {
 	session.started = time.Now()
 	publicFeed.started = time.Now()
 	session.set("unconfirmed", "demo")
+	session.set("sessionid", "not-verified")
 	session.h.Transport = mediaTransport(func(*http.Request) (*http.Response, error) { t.Fatal("guest used account client"); return nil, nil })
 	publicFeed.h.Transport = mediaTransport(func(r *http.Request) (*http.Response, error) {
 		if _, e := r.Cookie("unconfirmed"); e == nil {
@@ -80,7 +81,7 @@ func TestGuestIsolation(t *testing.T) {
 		return loginReply(r, `{"aweme_list":[]}`), nil
 	})
 	o, _ := decode([]byte(Handle(`{"Op":"feed"}`)))
-	if o["logged"] != false || o["status"] != "retry" || session.cookie("unconfirmed") != "demo" {
+	if o["logged"] != false || o["session"] != nil || o["status"] != "retry" || session.cookie("unconfirmed") != "demo" {
 		t.Fatal("guest request changed account state")
 	}
 }

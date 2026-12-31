@@ -44,7 +44,12 @@ if [[ "${1:-}" == test ]]; then
   "${xc[@]}" -parallel-testing-enabled NO test
   exit
 fi
-"${xc[@]}" -configuration Release CODE_SIGNING_ALLOWED=NO build
+# The simulator needs its default application identifier to access Keychain.
+if [[ "$sdk" == appletvsimulator ]]; then
+  "${xc[@]}" -configuration Release build
+else
+  "${xc[@]}" -configuration Release CODE_SIGNING_ALLOWED=NO build
+fi
 app="build/Derived/Build/Products/Release-$sdk/DouyinRemoteTV.app"
 if [[ "$sdk" == appletvsimulator ]]; then echo "$app"; exit; fi
 xcrun lipo "$app/DouyinRemoteTV" -verify_arch arm64

@@ -17,6 +17,14 @@ final class Store: ObservableObject {
   @Published private(set) var account: Account = .guest
   @Published private(set) var nickname = ""
   @Published private(set) var sessionSaved = false
+  @Published private(set) var choosing = true
+  @Published private(set) var loadingProfiles = true
+  @Published private(set) var viewers: [Viewer] = []
+  @Published private(set) var viewer: Viewer?
+  @Published var chooserError = ""
+  @Published private(set) var addingAccount = false
+  private var avatarTask: Task<Void, Never>?
+  private var selectionTask: Task<Void, Never>?
   private var accountTask: Task<Void, Never>?
   var logged: Bool { account == .verified }
   private var hasSession: Bool { logged || account == .unknown || account == .checking }
@@ -53,6 +61,7 @@ final class Store: ObservableObject {
           try await Task.sleep(for: .milliseconds(1500))
           guard panel == .account, browser === source else { return }
           if try await source.finishIfReady(using: api) {
+            try Task.checkCancellation()
             source.stop()
             browser = nil
             verifyAccount(refreshFeed: true)
@@ -85,9 +94,11 @@ final class Store: ObservableObject {
   @Published var profileStatus = ""
   @Published var accountText = ""
   @Published var working = false
-  @Published var playbackMode = PlaybackMode(
-    rawValue: UserDefaults.standard.string(forKey: "playback.mode") ?? ""
-  ) ?? .loop {
+  @Published var playbackMode =
+    PlaybackMode(
+      rawValue: UserDefaults.standard.string(forKey: "playback.mode") ?? ""
+    ) ?? .loop
+  {
     didSet { UserDefaults.standard.set(playbackMode.rawValue, forKey: "playback.mode") }
   }
   @Published var active = true {
@@ -119,7 +130,7 @@ final class Store: ObservableObject {
       guard let self, self.clip?.id == id else { return }
       self.consecutiveSkips = 0
       guard self.recommendations else { return }
-      FeedHistory(signedIn: self.memberFeed).remember(id)
+      FeedHistory(slot: self.memberFeed ? self.viewer?.id : nil).remember(id)
     }
     video.advanceAtEnd = { [weak self] id in
       guard let self, self.playbackMode == .autoplay, self.active, self.panel == nil,
@@ -140,15 +151,109 @@ final class Store: ObservableObject {
         self.move(1)
       }
     }
-    Task {
-      let restored = (try? await api.call("state").logged) == true
-      if restored {
-        verifyAccount(refreshFeed: true)
-      } else {
-        FeedHistory(signedIn: true).clear()
-        if clips.isEmpty && !loading { reset(keepPanel: panel != nil) }
+    showProfiles()
+  }
+
+  func showProfiles() {
+    guard !working else { return }
+    selectionTask?.cancel()
+    panelTask?.cancel()
+    accountTask?.cancel()
+    feedTask?.cancel()
+    refillTask?.cancel()
+    refillTask = nil
+    streamID = UUID()
+    browser?.stop()
+    browser = nil
+    qr = nil
+    video.clear()
+    choosing = true
+    panel = nil
+    loadingProfiles = true
+    chooserError = ""
+    addingAccount = false
+    pending = false
+    account = .guest
+    sessionSaved = false
+    nickname = ""
+    viewer = nil
+    clips = []
+    memberFeed = false
+    index = 0
+    comments = []
+    profile = nil
+    query = ""
+    sec = ""
+    failure = ""
+    message = ""
+    selectionTask = Task {
+      do {
+        try await api.activate(nil)
+        let list = try await api.profiles()
+        try Task.checkCancellation()
+        viewers = list
+        loadingProfiles = false
+      } catch {
+        guard !Task.isCancelled else { return }
+        chooserError = error.localizedDescription
+        loadingProfiles = false
       }
     }
+  }
+
+  func choose(_ card: Viewer? = nil, add: Bool = false) {
+    guard choosing && !loadingProfiles && !working else { return }
+    loadingProfiles = true
+    chooserError = ""
+    selectionTask = Task {
+      do {
+        let scan = add || card?.expired == true
+        try await api.activate(scan ? nil : card?.id)
+        try Task.checkCancellation()
+        viewer = scan ? nil : card
+        addingAccount = scan
+        choosing = false
+        loadingProfiles = false
+        if scan {
+          open(.account)
+        } else if card != nil {
+          verifyAccount(refreshFeed: true)
+        } else {
+          reset(discard: true)
+        }
+      } catch {
+        guard !Task.isCancelled else { return }
+        chooserError = error.localizedDescription
+        loadingProfiles = false
+      }
+    }
+  }
+
+  func removeViewer(_ id: String) {
+    guard !working else { return }
+    working = true
+    avatarTask?.cancel()
+    accountTask?.cancel()
+    Task {
+      do {
+        try await api.remove(id)
+        FeedHistory(slot: id).clear()
+        AvatarCache.remove(id)
+        working = false
+        showProfiles()
+      } catch {
+        working = false
+        if choosing {
+          chooserError = error.localizedDescription
+        } else {
+          toast(error.localizedDescription)
+        }
+      }
+    }
+  }
+
+  func leaveAccount() {
+    if addingAccount { showProfiles() } else { open(.home) }
   }
   func toast(_ text: String) {
     toastTask?.cancel()
@@ -196,9 +301,23 @@ final class Store: ObservableObject {
 
   // Wait outside the Go bridge so account and remote commands can run between attempts.
   private func requestPage(_ op: String, _ args: [String: Any]) async throws -> Response {
+    if op == "search" || op == "following" {
+      var parameters = args
+      let known = Set(clips.map(\.id))
+      for attempt in 0..<3 {
+        if attempt > 0 { try await Task.sleep(for: .seconds(op == "search" ? 4 : 1)) }
+        let page = try await api.call(op, parameters)
+        try Task.checkCancellation()
+        if page.clips?.contains(where: { !known.contains($0.id) }) == true { return page }
+        guard page.more == true, let next = page.cursor, next != parameters["Cursor"] as? String
+        else { break }
+        parameters["Cursor"] = next
+      }
+      throw CoreError.transport(op == "search" ? "没有更多可播放的搜索结果" : "关注动态暂时没有更多可播放的视频")
+    }
     guard op == "feed" else { return try await api.call(op, args) }
     let member = memberFeed
-    let history = FeedHistory(signedIn: member)
+    let history = FeedHistory(slot: member ? viewer?.id : nil)
     var reason = "暂时没有新的推荐视频"
     let known = Set(clips.map(\.id))
     let start = ContinuousClock.now
@@ -237,7 +356,7 @@ final class Store: ObservableObject {
   // Refill immediately after the first page, then top up as the user watches.
   // A single timer and a single in-flight page keep rapid swipes from piling up requests.
   func refillIfNeeded() {
-    guard active, panel == nil, clip != nil, more, !loading, refillTask == nil,
+    guard !choosing, active, panel == nil, clip != nil, more, !loading, refillTask == nil,
       ahead < (recommendations ? 24 : 4), refillFailures < 3
     else { return }
     let id = streamID
@@ -274,6 +393,9 @@ final class Store: ObservableObject {
       do {
         let res = try await requestPage(op, args)
         guard streamID == id else { return }
+        if op == "following" && res.status == "followingPosts" {
+          heading = "关注 · 作者作品"
+        }
         if recommendations && memberFeed != res.logged {
           loading = false
           pending = false
@@ -281,7 +403,9 @@ final class Store: ObservableObject {
           return
         }
         var known = Set(clips.map(\.id))
-        if recommendations { known.formUnion(FeedHistory(signedIn: memberFeed).seen) }
+        if recommendations {
+          known.formUnion(FeedHistory(slot: memberFeed ? viewer?.id : nil).seen)
+        }
         let incoming = (res.clips ?? []).filter { !$0.id.isEmpty && known.insert($0.id).inserted }
         let grew = !incoming.isEmpty
         if grew && replacing {
@@ -324,7 +448,7 @@ final class Store: ObservableObject {
         } else if replacing {
           toast("刷新暂未成功，继续播放原来的视频")
         } else if index == clips.count - 1 {
-          toast("加载失败，下滑重试")
+          toast(recommendations ? "加载失败，下滑重试" : error.localizedDescription)
         }
         if recommendations && !clips.isEmpty && !replacing {
           refillFailures += 1
@@ -362,7 +486,7 @@ final class Store: ObservableObject {
     }
   }
   func remote(_ action: RemoteAction) {
-    guard panel == nil else { return }
+    guard panel == nil && !choosing else { return }
     switch action {
     case .back: open(.home)
     case .options: open(clip == nil ? .home : .actions)
@@ -476,9 +600,9 @@ final class Store: ObservableObject {
         let result = try await api.call("account")
         try Task.checkCancellation()
         sessionSaved = result.saved == true
-        nickname = result.nickname ?? ""
         if !result.logged {
-          FeedHistory(signedIn: true).clear()
+          viewer = nil
+          nickname = ""
           account = .failed
           accountText = "登录已失效，请重新扫码"
           reset(keepPanel: panel != nil, discard: true)
@@ -488,6 +612,12 @@ final class Store: ObservableObject {
         guard result.status == "verified" else {
           throw CoreError.transport("暂时无法验证账号，请稍后重试")
         }
+        guard let verified = result.viewer else { throw CoreError.transport("账号资料不可用") }
+        viewer = verified
+        avatarTask?.cancel()
+        avatarTask = Task { _ = await AvatarCache.fetch(verified) }
+        nickname = verified.title
+        addingAccount = false
         account = .verified
         accountText = "已登录"
         if switching {
@@ -520,6 +650,7 @@ final class Store: ObservableObject {
     panelTask = Task {
       do {
         let r = try await api.call("qr")
+        try Task.checkCancellation()
         if r.logged {
           verifyAccount()
           return
@@ -560,7 +691,7 @@ final class Store: ObservableObject {
           try Task.checkCancellation()
           guard Date() < hardStop else { break }
           let state = try await api.call("poll")
-          // A confirmation already in flight can succeed while the drawer closes.
+          try Task.checkCancellation()
           if state.logged {
             verifyAccount(refreshFeed: true)
             return
@@ -641,21 +772,7 @@ final class Store: ObservableObject {
     }
   }
   func logout() {
-    guard !working else { return }
-    working = true
-    Task {
-      defer { working = false }
-      do {
-        _ = try await api.call("logout")
-        accountTask?.cancel()
-        FeedHistory(signedIn: true).clear()
-        nickname = ""
-        account = .guest
-        sessionSaved = false
-        reset(discard: true)
-        toast("已退出登录")
-      } catch { toast(error.localizedDescription) }
-    }
+    if let id = viewer?.id { removeViewer(id) } else { showProfiles() }
   }
   func interact(_ op: String, _ enabled: Bool) {
     guard let x = clip, !working else { return }

@@ -141,23 +141,27 @@ func parseClip(a obj) *Clip {
 func clips(o obj) []*Clip {
 	var result []*Clip
 	seen := map[string]bool{}
-	for _, k := range []string{"aweme_list", "data", "items"} {
-		for _, raw := range array(o[k]) {
-			a := object(raw)
-			if ad(a) {
-				continue
-			}
-			for _, key := range []string{"aweme_info", "aweme", "item"} {
-				if v := object(a[key]); v != nil {
-					a = v
-					break
-				}
-			}
-			if x := parseClip(a); x != nil && !seen[x.ID] {
+	var collect func(obj, int)
+	collect = func(row obj, depth int) {
+		if row == nil || depth > 5 || ad(row) {
+			return
+		}
+		if row["video"] != nil {
+			if x := parseClip(row); x != nil && !seen[x.ID] {
 				seen[x.ID] = true
 				result = append(result, x)
 			}
+			return
+		}
+		for _, key := range []string{"aweme_info", "aweme", "item", "item_info", "aweme_detail", "data", "aweme_list", "search_item_list", "items", "feed_list"} {
+			if child := object(row[key]); child != nil {
+				collect(child, depth+1)
+			}
+			for _, v := range array(row[key]) {
+				collect(object(v), depth+1)
+			}
 		}
 	}
+	collect(o, 0)
 	return result
 }

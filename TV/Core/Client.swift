@@ -1,37 +1,4 @@
 import Foundation
-import Security
-
-enum Vault {
-  static let base: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: "tv.livingroom.douyin.private",
-    kSecAttrAccount as String: "current",
-  ]
-  static func read() -> String {
-    var q = base
-    q[kSecReturnData as String] = true
-    var value: CFTypeRef?
-    guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess,
-      let data = value as? Data
-    else { return "" }
-    return String(decoding: data, as: UTF8.self)
-  }
-  static func save(_ text: String) -> Bool {
-    if text.isEmpty {
-      let status = SecItemDelete(base as CFDictionary)
-      return status == errSecSuccess || status == errSecItemNotFound
-    }
-    let values: [String: Any] = [
-      kSecValueData as String: Data(text.utf8),
-      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-    ]
-    let s = SecItemUpdate(base as CFDictionary, values as CFDictionary)
-    if s == errSecItemNotFound {
-      return SecItemAdd(base.merging(values) { _, v in v } as CFDictionary, nil) == errSecSuccess
-    }
-    return s == errSecSuccess
-  }
-}
 
 // Serialise account changes with requests. No session data crosses into the UI.
 actor Client {
@@ -64,17 +31,51 @@ actor Client {
     return try call("restore", ["Session": String(decoding: data, as: UTF8.self)]).logged
   }
 
+  private let vault: Vault
+  init(vault: Vault = Vault()) { self.vault = vault }
   private var verified = false
-  private var restored = false
-  private var last = ""
+  private var selected: String?
+  private var entries = [String: SavedLogin]()
+  private var loaded = false
+
+  func profiles() throws -> [Viewer] {
+    if !loaded {
+      entries = try vault.load()
+      loaded = true
+    }
+    return entries.values.map(\.viewer).sorted { $0.id < $1.id }
+  }
+
+  func activate(_ slot: String?) throws {
+    try Task.checkCancellation()
+    if slot != nil { _ = try profiles() }
+    let login = slot.flatMap { entries[$0] }
+    if slot != nil && (login == nil || login?.session.isEmpty == true) {
+      throw CoreError.transport("登录已失效，请重新扫码")
+    }
+    selected = slot
+    verified = false
+    _ = try call("restore", ["Session": login?.session ?? ""])
+  }
+
+  func remove(_ slot: String) throws {
+    try Task.checkCancellation()
+    try vault.remove(slot)
+    entries[slot] = nil
+    if selected == slot {
+      selected = nil
+      verified = false
+      _ = try call("logout")
+    }
+  }
+
   func call(_ op: String, _ args: [String: Any] = [:]) throws -> Response {
     try Task.checkCancellation()
-    if !restored {
-      restored = true
-      last = Vault.read()
-      _ = try call("restore", ["Session": last])
-    }
     var params = args
+    if op == "account" {
+      _ = try profiles()
+      params["IncludeAvatar"] = true
+    }
     params["Op"] = op
     let raw = try JSONSerialization.data(withJSONObject: params)
     var input = String(decoding: raw, as: UTF8.self).utf8CString
@@ -86,23 +87,36 @@ actor Client {
       return Data(bytes: output, count: strlen(output))
     }
     var reply = try JSONDecoder().decode(Response.self, from: result)
-    // Never persist a scan simply because it supplied a cookie. Confirm the
-    // account with Douyin first. A temporary outage keeps the last verified copy.
+    try Task.checkCancellation()
     if op == "logout" || op == "restore" || !reply.logged { verified = false }
-    if op == "account" && reply.status == "verified" && reply.logged { verified = true }
-    if op == "logout" || (op == "account" && !reply.logged)
-      || (verified && reply.logged && reply.session != last)
-    {
-      let text = reply.session ?? ""
-      if Vault.save(text) {
-        last = text
-      } else if op == "logout" {
-        throw CoreError.transport("钥匙串清除失败，请重试")
-      }
-    }
-    reply.saved = reply.logged && !last.isEmpty && last == reply.session
-    reply.session = nil
     if let message = reply.error { throw CoreError.transport(message) }
+    if op == "account", reply.status == "verified", reply.logged {
+      let login = try SavedLogin.verified(
+        in: entries, selected: selected,
+        ids: reply.accountIDs ?? [], name: reply.nickname, avatars: reply.avatars,
+        session: reply.session ?? "")
+      verified = true
+      selected = login.viewer.id
+      entries[login.viewer.id] = login
+      reply.saved = vault.save(login)
+      reply.viewer = login.viewer
+    } else if op == "account", !reply.logged {
+      if let slot = selected, var login = entries[slot] {
+        login.session = ""
+        login.viewer.expired = true
+        entries[slot] = login
+        _ = vault.save(login)
+      }
+      selected = nil
+    } else if verified, let slot = selected, var login = entries[slot],
+      let text = reply.session, !text.isEmpty, text != login.session
+    {
+      login.session = text
+      if vault.save(login) { entries[slot] = login }
+    }
+    reply.session = nil
+    reply.accountIDs = nil
+    reply.avatars = nil
     return reply
   }
 }

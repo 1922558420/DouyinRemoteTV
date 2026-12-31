@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -270,7 +271,7 @@ func (c *Client) account() obj {
 	d := object(o["data"])
 	expired := err == nil && str(d["error_code"]) == "13"
 	if err == nil && num(d["error_code"]) == 0 && str(o["message"]) != "error" && hasIdentity(d) {
-		return obj{"status": "verified", "nickname": first(d, "nickname", "screen_name", "name")}
+		return accountInfo(d)
 	}
 	if c.logged() {
 		profile, e := c.api("user/profile/self", "/", nil, nil)
@@ -279,7 +280,7 @@ func (c *Client) account() obj {
 				for _, key := range []string{"user", "user_info"} {
 					user := object(layer[key])
 					if hasIdentity(user) {
-						return obj{"status": "verified", "nickname": first(user, "nickname", "screen_name")}
+						return accountInfo(user)
 					}
 				}
 			}
@@ -292,9 +293,102 @@ func (c *Client) account() obj {
 	return obj{"status": "unknown"}
 }
 
-func hasIdentity(user obj) bool {
-	id := first(user, "user_id_str", "user_id", "uid", "sec_uid")
-	return id != "" && id != "0" && id != "-1"
+func accountIDs(user obj) []string {
+	var ids []string
+	for _, k := range []string{"user_id_str", "user_id", "uid", "uid_str", "sec_uid", "sec_user_id"} {
+		v := strings.TrimSpace(str(user[k]))
+		if v == "" || v == "0" || v == "-1" {
+			continue
+		}
+		prefix := "uid:"
+		if strings.HasPrefix(k, "sec_") {
+			prefix = "sec:"
+		}
+		if !slices.Contains(ids, prefix+v) {
+			ids = append(ids, prefix+v)
+		}
+	}
+	return ids
+}
+func hasIdentity(user obj) bool { return len(accountIDs(user)) > 0 }
+
+// Only use first-party profile image URLs. Images are fetched without any account cookies.
+func avatarURLs(user obj) []string {
+	var results []string
+	for _, key := range []string{"avatar_medium", "avatar_larger", "avatar_thumb", "avatar_url", "avatar", "avatar_small", "avatar_big"} {
+		field := user[key]
+		values := []any{field}
+		if m := object(field); m != nil {
+			values = append([]any{m["url"]}, array(m["url_list"])...)
+		}
+		for _, value := range values {
+			raw, ok := value.(string)
+			if !ok || len(raw) > 4096 {
+				continue
+			}
+			if strings.HasPrefix(raw, "//") {
+				raw = "https:" + raw
+			}
+			u, e := url.Parse(raw)
+			if e != nil || u.User != nil || u.Port() != "" || (u.Scheme != "https" && u.Scheme != "http") {
+				continue
+			}
+			name := strings.ToLower(u.Hostname())
+			for _, domain := range []string{"douyin.com", "douyinpic.com", "douyincdn.com", "byteacctimg.com", "bytedance.com", "byteimg.com", "pstatp.com", "snssdk.com", "amemv.com", "toutiaoimg.com", "tiktokcdn.com", "ibytedtos.com", "zjcdn.com"} {
+				if name == domain || strings.HasSuffix(name, "."+domain) {
+					u.Scheme = "https"
+					if !slices.Contains(results, u.String()) {
+						results = append(results, u.String())
+					}
+					if len(results) == 4 {
+						return results
+					}
+					break
+				}
+			}
+		}
+	}
+	return results
+}
+func accountInfo(user obj) obj {
+	return obj{"status": "verified", "nickname": first(user, "nickname", "screen_name", "name"), "accountIDs": accountIDs(user), "avatars": avatarURLs(user)}
+}
+
+// Some passport responses omit the avatar. Never attach someone else's
+// profile or undo a successful verification on a temporary profile failure.
+func (c *Client) accountWithAvatar() obj {
+	a := c.account()
+	if a["status"] != "verified" || len(a["avatars"].([]string)) > 0 && a["nickname"] != "" {
+		return a
+	}
+	ids := a["accountIDs"].([]string)
+	profile, err := c.api("user/profile/self", "/", nil, nil)
+	if err != nil {
+		return a
+	}
+	for _, layer := range []obj{profile, object(profile["data"])} {
+		for _, key := range []string{"user", "user_info"} {
+			u := object(layer[key])
+			other := accountIDs(u)
+			if !slices.ContainsFunc(other, func(v string) bool { return slices.Contains(ids, v) }) {
+				continue
+			}
+			if a["nickname"] == "" {
+				a["nickname"] = first(u, "nickname", "screen_name", "name")
+			}
+			if urls := avatarURLs(u); len(urls) > 0 {
+				a["avatars"] = urls
+			}
+			for _, v := range other {
+				if !slices.Contains(ids, v) {
+					ids = append(ids, v)
+				}
+			}
+			a["accountIDs"] = ids
+			return a
+		}
+	}
+	return a
 }
 
 func (c *Client) session() string {

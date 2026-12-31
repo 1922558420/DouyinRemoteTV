@@ -9,8 +9,8 @@ settings:
     TARGETED_DEVICE_FAMILY: 3
     SWIFT_VERSION: "5.0"
     GENERATE_INFOPLIST_FILE: YES
-    MARKETING_VERSION: "1.0.9"
-    CURRENT_PROJECT_VERSION: 13
+    MARKETING_VERSION: "1.1.0"
+    CURRENT_PROJECT_VERSION: 14
 targets:
   DouyinRemoteTV:
     platform: tvOS
@@ -33,6 +33,18 @@ targets:
     dependencies:
       - framework: build/FeedCore.xcframework
         embed: false
+  AccountTests:
+    platform: tvOS
+    type: bundle.unit-test
+    deploymentTarget: "17.0"
+    sources: [Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.livingroom.douyin.AccountTests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DouyinRemoteTV.app/DouyinRemoteTV"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: DouyinRemoteTV
   RemoteTests:
     platform: tvOS
     type: bundle.ui-testing
@@ -50,4 +62,4 @@ schemes:
       targets:
         DouyinRemoteTV: all
     test:
-      targets: [RemoteTests]
+      targets: [AccountTests, RemoteTests]

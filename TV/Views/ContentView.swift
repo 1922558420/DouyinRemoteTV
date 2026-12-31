@@ -14,6 +14,21 @@ struct ContentView: View {
   @FocusState private var checkFocused: Bool
   @AppStorage("cleanScreen") private var cleanScreen = false
   var body: some View {
+    Group {
+      if store.choosing {
+        ViewerPicker().onAppear { term = "" }
+      } else {
+        mainScreen
+      }
+    }.ignoresSafeArea()
+      .onAppear { store.start() }
+      .onChange(of: phase) { value in
+        store.active = value == .active
+        store.video.suspend(!store.active || store.panel != nil)
+        if store.active { store.refillIfNeeded() }
+      }
+  }
+  private var mainScreen: some View {
     ZStack {
       if let source = store.browser {
         WebsiteSurface(surface: source.surface)
@@ -44,9 +59,9 @@ struct ContentView: View {
           HStack(spacing: 32) {
             Text(store.accountText).font(.system(size: 30))
             Spacer()
-            Button("返回") { store.open(.home) }
+            Button("返回") { store.leaveAccount() }
           }.padding(.horizontal, 72).padding(.vertical, 36).background(deep)
-        }.zIndex(3).onExitCommand { store.open(.home) }
+        }.zIndex(3).onExitCommand { store.leaveAccount() }
       } else if let panel = store.panel {
         HStack(spacing: 0) {
           Color.black.opacity(0.44)
@@ -60,7 +75,9 @@ struct ContentView: View {
         .onExitCommand {
           if panel == .speeds || panel == .playbackMode {
             store.open(.actions)
-          } else if panel == .search || panel == .account {
+          } else if panel == .account {
+            store.leaveAccount()
+          } else if panel == .search {
             store.open(.home)
           } else {
             store.open(nil)
@@ -78,12 +95,6 @@ struct ContentView: View {
           .frame(maxHeight: .infinity, alignment: .top).padding(.top, 80)
       }
     }.ignoresSafeArea()
-      .onAppear { store.start() }
-      .onChange(of: phase) { value in
-        store.active = value == .active
-        store.video.suspend(!store.active || store.panel != nil)
-        if store.active { store.refillIfNeeded() }
-      }
   }
   func option(_ text: String, _ icon: String, _ run: @escaping () -> Void) -> some View {
     Button(action: run) {
@@ -95,7 +106,9 @@ struct ContentView: View {
     }
   }
   func seekButton(forward: Bool) -> some View {
-    Button { store.seek(forward ? 10 : -10) } label: {
+    Button {
+      store.seek(forward ? 10 : -10)
+    } label: {
       HStack(spacing: 12) {
         Image(systemName: forward ? "goforward.10" : "gobackward.10")
         Text(forward ? "快进 10 秒" : "快退 10 秒").lineLimit(1).minimumScaleFactor(0.8)
@@ -115,8 +128,19 @@ struct ContentView: View {
       option("关注动态", "person.2") {
         if store.logged { store.reset("following", title: "关注") } else { store.open(.account) }
       }
-      option("搜索视频", "magnifyingglass") { store.open(store.logged ? .search : .account) }
-      option(store.accountLabel, "person.crop.circle") { store.open(.account) }
+      option("搜索视频", "magnifyingglass") { store.open(.search) }
+      if let viewer = store.viewer, store.logged {
+        Button { store.open(.account) } label: {
+          HStack(spacing: 20) {
+            ViewerAvatar(viewer: viewer, size: 48).id(viewer.id)
+            Text(store.accountLabel).lineLimit(1)
+            Spacer()
+          }.font(.system(size: 32, weight: .medium)).frame(height: 54)
+        }
+      } else {
+        option(store.accountLabel, "person.crop.circle") { store.open(.account) }
+      }
+      option("切换账号", "person.2.circle") { store.showProfiles() }
       Spacer()
       VStack(alignment: .leading, spacing: 12) {
         Text("上滑上一条　下滑下一条")
@@ -236,7 +260,7 @@ struct ContentView: View {
         Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
           .frame(width: 350, height: 350).padding(24).background(Color.white).cornerRadius(20)
       } else if store.account == .verified {
-        Image(systemName: "checkmark.circle.fill").font(.system(size: 72)).foregroundStyle(mintTV)
+        if let viewer = store.viewer { ViewerAvatar(viewer: viewer, size: 125).id(viewer.id) }
         if !store.nickname.isEmpty { Text(store.nickname).font(.title3.bold()).lineLimit(2) }
       } else if store.account != .failed && store.account != .unknown {
         ProgressView()
@@ -254,7 +278,8 @@ struct ContentView: View {
         }
         if store.account == .verified { option("继续观看", "play") { store.open(nil) } }
         option("返回首页", "house") { store.open(.home) }
-        option("退出登录", "rectangle.portrait.and.arrow.right") { store.logout() }
+        option("切换账号", "person.2.circle") { store.showProfiles() }
+        option("退出当前账号", "rectangle.portrait.and.arrow.right") { store.logout() }
       } else {
         if store.canCheckLogin {
           option("手机已确认，核对登录", "checkmark.circle") { store.checkLoginNow() }
@@ -264,14 +289,17 @@ struct ContentView: View {
         if store.account == .failed {
           option("重新扫码", "arrow.clockwise") { store.login() }
         }
-        option("返回首页", "house") { store.open(.home) }
+        option(store.addingAccount ? "返回账号选择" : "返回首页", "house") { store.leaveAccount() }
       }
     case .search:
       Text("搜索视频").font(.title2.bold())
       TextField("输入关键词", text: $term).onSubmit { search() }
       option("搜索", "magnifyingglass") { search() }
       option("返回首页", "house") { store.open(.home) }
-      if !store.logged { Text("部分搜索需要先登录抖音").font(.system(size: 26)).foregroundStyle(.secondary) }
+      if !store.logged {
+        Text("抖音可能要求登录后才能搜索").font(.system(size: 26)).foregroundStyle(.secondary)
+        option("选择账号", "person.crop.circle") { store.showProfiles() }
+      }
     }
   }
   func search() {

@@ -23,6 +23,8 @@ struct Response: Decodable {
   let logged: Bool
   let ttl, retryAfter: Int?
   let qr, status, cursor, error, nickname, reason: String?
+  var accountIDs, avatars: [String]?
+  var viewer: Viewer?
   var session: String?
   var saved: Bool?
 }
@@ -39,14 +41,19 @@ enum PlaybackMode: String, CaseIterable {
   var title: String { self == .loop ? "单条循环" : "自动连播" }
   var icon: String { self == .loop ? "repeat.1" : "play.square.stack" }
 }
-enum Panel: Equatable { case home, account, actions, speeds, playbackMode, comments, search, author }
+enum Panel: Equatable {
+  case home, account, actions, speeds, playbackMode, comments, search, author
+}
 enum RemoteAction { case up, down, left, right, toggle, options, back, seekForward, seekBackward }
 
 // Keep only recommendation IDs that reached the screen, never signed URLs or profile data.
 struct FeedHistory {
-  let signedIn: Bool
+  let slot: String?
   var defaults: UserDefaults = .standard
-  private var key: String { signedIn ? "feed.member" : "feed.guest" }
+  private var key: String {
+    guard let slot else { return "feed.guest" }
+    return slot == "current" ? "feed.member" : "feed.member." + slot
+  }
   var seen: [String] { defaults.stringArray(forKey: key) ?? [] }
   func remember(_ id: String) {
     var ids = seen

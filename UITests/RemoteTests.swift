@@ -2,6 +2,15 @@ import XCTest
 
 @MainActor
 final class RemoteTests: XCTestCase {
+  private func launchGuest(_ app: XCUIApplication) {
+    app.launch()
+    XCTAssertTrue(app.buttons["游客观看"].waitForExistence(timeout: 12))
+    XCTAssertTrue(app.buttons["添加账号"].exists)
+    // Use this test only on a fresh QA simulator.
+    XCUIRemote.shared.press(.right)
+    XCUIRemote.shared.press(.select)
+  }
+
   private func capture(_ name: String) {
     let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     screenshot.name = name
@@ -13,7 +22,7 @@ final class RemoteTests: XCTestCase {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
-    app.launch()
+    launchGuest(app)
     let remote = XCUIRemote.shared
     let clip = app.staticTexts["clip"]
     guard clip.waitForExistence(timeout: 55) else {
@@ -163,7 +172,7 @@ final class RemoteTests: XCTestCase {
     XCTAssertEqual(play.value as? String, "1.25")
     print("Rapid reversals passed")
     app.terminate()
-    app.launch()
+    launchGuest(app)
     XCTAssertTrue(play.waitForExistence(timeout: 60))
     guard let fresh = clip.value as? String else { return XCTFail("No clip on relaunch") }
     XCTAssertEqual(play.value as? String, "1.25")
@@ -215,7 +224,7 @@ final class RemoteTests: XCTestCase {
       XCTAssertEqual(first, clip.value as? String)
     }
 
-    app.launch()
+    launchGuest(app)
     XCTAssertTrue(playing.waitForExistence(timeout: 75))
     checkLoop()
     remote.press(.select)
@@ -234,7 +243,7 @@ final class RemoteTests: XCTestCase {
     waitForNext()
     print("Loop, pause and two automatic advances passed")
     app.terminate()
-    app.launch()
+    launchGuest(app)
     XCTAssertTrue(playing.waitForExistence(timeout: 75))
     waitForNext()
     openModes(current: "自动连播")

@@ -70,7 +70,7 @@ func TestLiveRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := o["clips"].([]*Clip)
+	v, _ := o["clips"].([]*Clip)
 	if len(v) == 0 {
 		t.Fatal("empty feed")
 	}

@@ -17,6 +17,7 @@ import (
 const host = "https://www.douyin.com"
 
 var errNetwork = errors.New("网络连接失败，请检查网络后重试")
+var errVerification = errors.New("抖音要求安全验证，请在官方客户端完成验证后再试")
 var errEmptyData = errors.New("抖音返回了空响应")
 var errBadData = errors.New("抖音返回的数据格式异常")
 var root, _ = url.Parse(host + "/")
@@ -40,6 +41,8 @@ func decode(b []byte) (obj, error) {
 }
 
 type Client struct {
+	searchNext      searchPage
+	authors         []string
 	h               *http.Client
 	started         time.Time
 	refreshIndex    int
@@ -118,6 +121,9 @@ func (c *Client) request(addr, body, typ, refer, agent string, headers map[strin
 		return nil, errNetwork
 	}
 	defer resp.Body.Close()
+	if resp.Header.Get("X-Vc-Bdturing-Parameters") != "" && (strings.Contains(r.URL.Path, "/search/") || strings.Contains(r.URL.Path, "/follow/")) {
+		return nil, errVerification
+	}
 	if v := resp.Header.Get("X-Ms-Token"); v != "" {
 		c.set("msToken", v)
 	}
@@ -200,6 +206,14 @@ func (c *Client) api(path, refer string, params map[string]string, form url.Valu
 		return nil, errBadData
 	}
 	if code := str(o["status_code"]); code != "0" && code != "" {
+		if path == "general/search/single" || path == "follow/feed" {
+			switch code {
+			case "2154", "10000", "8":
+				return nil, errVerification
+			case "2483", "20003":
+				return nil, errors.New("抖音要求登录，请在首页选择账号或重新扫码（" + code + "）")
+			}
+		}
 		msg := str(o["status_msg"])
 		if msg == "" {
 			msg = "抖音暂未允许此请求"

@@ -8,7 +8,7 @@
 
 | 原实现 | 当前实现 |
 | --- | --- |
-| DouyinApi、Http、CookieStore | native/api.go、native/routes.go、native/login.go |
+| DouyinApi、Http、CookieStore | native/api.go、native/routes.go、native/login.go、native/discovery.go |
 | Abogus | native/web.go |
 | Aweme | native/videos.go |
 
