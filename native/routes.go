@@ -3,7 +3,9 @@ package livingroom
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 )
 
@@ -44,16 +46,46 @@ func Handle(raw string) (out string) {
 		client = publicFeed
 	}
 	x, e := client.route(r)
+	// A verification challenge ends this request. Only use videos already
+	// supplied to this session. Do not retry the protected operation here.
+	restricted := errors.Is(e, errVerification) || errors.Is(e, errRestricted)
+	if (r.Op == "following" || r.Op == "followingPosts") && restricted {
+		if client.logged() && (r.Cursor == "" || r.Cursor == "0") {
+			if rows := client.localFollows(); len(rows) > 0 {
+				x, e = obj{"status": "recentFollows", "reason": e.Error(), "more": false, "clips": rows}, nil
+			}
+		}
+		if e != nil && r.Op == "following" {
+			e = fmt.Errorf("%w。可返回首页选择「关注作者作品」", e)
+		}
+	}
+	if r.Op == "account" && x["status"] == "verified" {
+		ids, _ := x["accountIDs"].([]string)
+		for _, id := range ids {
+			if uid, ok := strings.CutPrefix(id, "uid:"); ok && client.ownerUID == "" {
+				client.ownerUID = uid
+			}
+			if sec, ok := strings.CutPrefix(id, "sec:"); ok && client.ownerSec == "" {
+				client.ownerSec = sec
+			}
+		}
+	}
 	if r.Op == "account" && x["status"] == "expired" {
 		session = New()
 	}
 	if e == nil {
 		if items, ok := x["clips"].([]*Clip); ok {
+			if client == session && client.logged() && x["status"] != "recentFollows" {
+				client.rememberFollows(items)
+			}
 			playback.attach(items)
 		}
 	}
 	if e != nil {
 		x = obj{"error": e.Error()}
+		if restricted {
+			x["status"] = "verification"
+		}
 	}
 	if x == nil {
 		x = obj{}
@@ -174,6 +206,11 @@ func (c *Client) route(r Request) (obj, error) {
 		return c.search(r)
 	case "following":
 		return c.following(r)
+	case "followingPosts":
+		if r.Cursor == "0" {
+			r.Cursor = "posts:0"
+		}
+		return c.followingPosts(r.Cursor)
 	case "like", "save", "follow":
 		if !c.logged() {
 			return nil, errors.New("请先扫码登录")
@@ -199,6 +236,9 @@ func (c *Client) route(r Request) (obj, error) {
 		}
 		if str(o["status_code"]) != "0" {
 			return nil, errors.New("操作未获确认")
+		}
+		if r.Op == "follow" && !r.Enable {
+			c.forgetAuthor(r.Sec)
 		}
 		return nil, nil
 	default:

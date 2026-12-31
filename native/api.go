@@ -18,6 +18,7 @@ const host = "https://www.douyin.com"
 
 var errNetwork = errors.New("网络连接失败，请检查网络后重试")
 var errVerification = errors.New("抖音要求安全验证，请在官方客户端完成验证后再试")
+var errRestricted = errors.New("抖音暂未允许此请求")
 var errEmptyData = errors.New("抖音返回了空响应")
 var errBadData = errors.New("抖音返回的数据格式异常")
 var root, _ = url.Parse(host + "/")
@@ -41,13 +42,16 @@ func decode(b []byte) (obj, error) {
 }
 
 type Client struct {
-	searchNext      searchPage
-	authors         []string
-	h               *http.Client
-	started         time.Time
-	refreshIndex    int
-	token           string
-	trace, portrait string
+	searchNext         searchPage
+	authors            []string
+	authorNext         string
+	ownerUID, ownerSec string
+	recentFollows      []followSample
+	h                  *http.Client
+	started            time.Time
+	refreshIndex       int
+	token              string
+	trace, portrait    string
 }
 
 func New() *Client {
@@ -121,7 +125,7 @@ func (c *Client) request(addr, body, typ, refer, agent string, headers map[strin
 		return nil, errNetwork
 	}
 	defer resp.Body.Close()
-	if resp.Header.Get("X-Vc-Bdturing-Parameters") != "" && (strings.Contains(r.URL.Path, "/search/") || strings.Contains(r.URL.Path, "/follow/")) {
+	if resp.Header.Get("X-Vc-Bdturing-Parameters") != "" && discoveryPath(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/aweme/v1/web/"), "/")) {
 		return nil, errVerification
 	}
 	if v := resp.Header.Get("X-Ms-Token"); v != "" {
@@ -176,6 +180,14 @@ func (c *Client) base() url.Values {
 	}
 	return p
 }
+func discoveryPath(path string) bool {
+	switch path {
+	case "general/search/single", "follow/feed", "user/following/list", "aweme/post", "user/profile/self":
+		return true
+	}
+	return false
+}
+
 func (c *Client) api(path, refer string, params map[string]string, form url.Values) (obj, error) {
 	p := c.base()
 	for k, v := range params {
@@ -206,10 +218,14 @@ func (c *Client) api(path, refer string, params map[string]string, form url.Valu
 		return nil, errBadData
 	}
 	if code := str(o["status_code"]); code != "0" && code != "" {
-		if path == "general/search/single" || path == "follow/feed" {
+		if discoveryPath(path) {
 			switch code {
 			case "2154", "10000", "8":
-				return nil, errVerification
+				// These codes alone do not establish that the phone has a challenge.
+				if msg := str(o["status_msg"]); strings.Contains(msg, "验证") {
+					return nil, fmt.Errorf("%w（%s）", errVerification, code)
+				}
+				return nil, fmt.Errorf("%w（%s）", errRestricted, code)
 			case "2483", "20003":
 				return nil, errors.New("抖音要求登录，请在首页选择账号或重新扫码（" + code + "）")
 			}

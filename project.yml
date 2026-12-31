@@ -9,8 +9,8 @@ settings:
     TARGETED_DEVICE_FAMILY: 3
     SWIFT_VERSION: "5.0"
     GENERATE_INFOPLIST_FILE: YES
-    MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: 14
+    MARKETING_VERSION: "1.1.1"
+    CURRENT_PROJECT_VERSION: 15
 targets:
   DouyinRemoteTV:
     platform: tvOS
@@ -31,6 +31,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: TV/Interop.h
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
+      - sdk: MediaToolbox.framework
       - framework: build/FeedCore.xcframework
         embed: false
   AccountTests:

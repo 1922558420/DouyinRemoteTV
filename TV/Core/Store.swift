@@ -4,6 +4,12 @@ import UIKit
 @MainActor
 final class Store: ObservableObject {
   let video = PlayerController()
+  @Published var levelAudio = UserDefaults.standard.object(forKey: "playback.levelAudio") as? Bool ?? true {
+    didSet {
+      TVSetLeveling(levelAudio)
+      UserDefaults.standard.set(levelAudio, forKey: "playback.levelAudio")
+    }
+  }
   private let api = Client()
   @Published var clips: [Clip] = []
   @Published var index = 0
@@ -126,6 +132,7 @@ final class Store: ObservableObject {
   func start() {
     guard !began else { return }
     began = true
+    TVSetLeveling(levelAudio)
     video.didDisplay = { [weak self] id in
       guard let self, self.clip?.id == id else { return }
       self.consecutiveSkips = 0
@@ -301,7 +308,7 @@ final class Store: ObservableObject {
 
   // Wait outside the Go bridge so account and remote commands can run between attempts.
   private func requestPage(_ op: String, _ args: [String: Any]) async throws -> Response {
-    if op == "search" || op == "following" {
+    if op == "search" || op == "following" || op == "followingPosts" {
       var parameters = args
       let known = Set(clips.map(\.id))
       for attempt in 0..<3 {
@@ -393,8 +400,11 @@ final class Store: ObservableObject {
       do {
         let res = try await requestPage(op, args)
         guard streamID == id else { return }
-        if op == "following" && res.status == "followingPosts" {
+        if res.status == "followingPosts" {
           heading = "关注 · 作者作品"
+        } else if res.status == "recentFollows" {
+          heading = "关注 · 本次已加载"
+          toast("新动态暂时受限，正在播放已加载的关注视频")
         }
         if recommendations && memberFeed != res.logged {
           loading = false
@@ -437,6 +447,11 @@ final class Store: ObservableObject {
         refillIfNeeded()
       } catch {
         guard streamID == id && !Task.isCancelled else { return }
+        if case CoreError.verification = error {
+          // Stop background pagination until the user explicitly reopens this feed.
+          more = false
+          if !clips.isEmpty { toast(error.localizedDescription) }
+        }
         // A slow or duplicate page is not a reason to invalidate the account.
         if memberFeed && account == .verified && error.localizedDescription.contains("登录已失效") {
           verifyAccount()

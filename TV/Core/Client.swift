@@ -89,7 +89,10 @@ actor Client {
     var reply = try JSONDecoder().decode(Response.self, from: result)
     try Task.checkCancellation()
     if op == "logout" || op == "restore" || !reply.logged { verified = false }
-    if let message = reply.error { throw CoreError.transport(message) }
+    if let message = reply.error {
+      if reply.status == "verification" { throw CoreError.verification(message) }
+      throw CoreError.transport(message)
+    }
     if op == "account", reply.status == "verified", reply.logged {
       let login = try SavedLogin.verified(
         in: entries, selected: selected,

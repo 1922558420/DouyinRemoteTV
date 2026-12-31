@@ -4,7 +4,9 @@ package livingroom
 import (
 	"errors"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -121,53 +123,33 @@ func (c *Client) following(r Request) (obj, error) {
 // Only use authors returned by the signed-in user's following list. Friend
 // recommendations can include strangers and are not a substitute for follows.
 func (c *Client) followingPosts(cursor string) (obj, error) {
-	offset := num(strings.TrimPrefix(cursor, "posts:"))
+	if !c.logged() {
+		return nil, errors.New("请先扫码登录")
+	}
+	index, ok := strings.CutPrefix(cursor, "posts:")
+	offset, err := strconv.Atoi(index)
+	if !ok || err != nil || offset < 0 || offset > len(c.authors) {
+		return nil, errors.New("请重新打开关注作者作品")
+	}
 	if offset == 0 {
-		o, err := c.api("user/profile/self", "/", nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		var user obj
-		for _, layer := range []obj{o, object(o["data"])} {
-			for _, key := range []string{"user", "user_info"} {
-				if u := object(layer[key]); hasIdentity(u) {
-					user = u
-					break
-				}
-			}
-			if user != nil {
-				break
-			}
-		}
-		uid, sec := first(user, "uid", "user_id_str", "user_id"), first(user, "sec_uid", "sec_user_id")
-		if sec == "" {
-			return nil, errors.New("未取得当前账号的关注列表，请检查登录状态")
-		}
-		p := map[string]string{"user_id": uid, "sec_user_id": sec, "max_time": str(time.Now().Unix()), "min_time": "0", "offset": "0", "count": "20", "source_type": "1", "is_top": "1"}
-		o, err = c.api("user/following/list", "/user/"+url.PathEscape(sec), p, nil)
-		if err != nil {
-			return nil, err
-		}
 		c.authors = nil
-		for _, a := range array(o["followings"]) {
-			if id := first(object(a), "sec_uid", "sec_user_id"); id != "" {
-				c.authors = append(c.authors, id)
-			}
-		}
-		if len(c.authors) == 0 {
-			return nil, errors.New("抖音暂未返回关注动态或可查看的关注列表")
+		c.authorNext = str(time.Now().Unix())
+	}
+	if offset == len(c.authors) && c.authorNext != "" {
+		if err := c.loadAuthors(); err != nil {
+			return nil, err
 		}
 	}
 	var result []*Clip
-	if offset < 0 || offset > len(c.authors) {
-		return nil, errors.New("请重新打开关注动态")
-	}
 	// Bound page work even for private authors or image-only pages.
 	for limit := min(offset+3, len(c.authors)); offset < limit && len(result) < 6; {
 		sec := c.authors[offset]
 		offset++
 		page, err := c.route(Request{Op: "author", Sec: sec, Cursor: "0"})
 		if err != nil {
+			if errors.Is(err, errVerification) || errors.Is(err, errRestricted) {
+				return nil, err
+			}
 			if errors.Is(err, errEmptyData) {
 				continue
 			}
@@ -179,7 +161,7 @@ func (c *Client) followingPosts(cursor string) (obj, error) {
 		}
 		posts, _ := page["clips"].([]*Clip)
 		for _, post := range posts[:min(3, len(posts))] {
-			if post.Sec != "" && post.Sec != sec {
+			if post.Sec != sec {
 				continue
 			}
 			post.Followed = true
@@ -187,5 +169,93 @@ func (c *Client) followingPosts(cursor string) (obj, error) {
 		}
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].ID > result[j].ID })
-	return obj{"clips": result, "cursor": "posts:" + str(offset), "more": offset < len(c.authors), "status": "followingPosts"}, nil
+	return obj{"clips": result, "cursor": "posts:" + str(offset), "more": offset < len(c.authors) || c.authorNext != "", "status": "followingPosts"}, nil
+}
+
+func (c *Client) loadAuthors() error {
+	if c.ownerSec == "" {
+		o, err := c.api("user/profile/self", "/", nil, nil)
+		if err != nil {
+			return err
+		}
+		for _, layer := range []obj{o, object(o["data"])} {
+			for _, key := range []string{"user", "user_info"} {
+				u := object(layer[key])
+				uid, sec := first(u, "uid", "uid_str", "user_id_str", "user_id"), first(u, "sec_uid", "sec_user_id")
+				if sec == "" || c.ownerUID != "" && uid != "" && uid != c.ownerUID {
+					continue
+				}
+				if uid != "" {
+					c.ownerUID = uid
+				}
+				c.ownerSec = sec
+				break
+			}
+			if c.ownerSec != "" {
+				break
+			}
+		}
+	}
+	if c.ownerSec == "" || !c.logged() {
+		return errors.New("未取得当前账号的关注列表，请检查登录状态")
+	}
+	p := map[string]string{"user_id": c.ownerUID, "sec_user_id": c.ownerSec, "max_time": c.authorNext, "min_time": "0", "offset": "0", "count": "20", "source_type": "1", "is_top": "1"}
+	o, err := c.api("user/following/list", "/user/"+url.PathEscape(c.ownerSec), p, nil)
+	if err != nil {
+		return err
+	}
+	if !c.logged() {
+		return errors.New("登录已失效，请重新扫码")
+	}
+	if object(o["data"]) != nil && o["followings"] == nil {
+		o = object(o["data"])
+	}
+	before := len(c.authors)
+	for _, a := range array(o["followings"]) {
+		if id := first(object(a), "sec_uid", "sec_user_id"); id != "" && !slices.Contains(c.authors, id) {
+			c.authors = append(c.authors, id)
+		}
+	}
+	next := str(o["min_time"])
+	if yes(o["has_more"]) && num(next) > 0 && num(next) < num(c.authorNext) && len(c.authors) > before {
+		c.authorNext = next
+	} else {
+		c.authorNext = ""
+	}
+	if len(c.authors) == 0 {
+		return errors.New("抖音暂未返回可查看的关注列表")
+	}
+	return nil
+}
+
+// The session object is replaced on restore/logout. Keep the original remote
+// URLs in memory, before playback.attach adds its short-lived local endpoints.
+type followSample struct {
+	clip Clip
+	at   time.Time
+}
+
+func (c *Client) forgetAuthor(sec string) {
+	c.recentFollows = slices.DeleteFunc(c.recentFollows, func(x followSample) bool { return x.clip.Sec == sec })
+}
+func (c *Client) rememberFollows(rows []*Clip) {
+	for _, row := range rows {
+		if !row.Followed || row.Sec == "" || len(row.URLs) == 0 {
+			continue
+		}
+		c.recentFollows = slices.DeleteFunc(c.recentFollows, func(x followSample) bool { return x.clip.ID == row.ID })
+		c.recentFollows = append(c.recentFollows, followSample{*row, time.Now()})
+	}
+	if n := len(c.recentFollows); n > 60 {
+		c.recentFollows = slices.Delete(c.recentFollows, 0, n-60)
+	}
+}
+func (c *Client) localFollows() (rows []*Clip) {
+	for i := len(c.recentFollows) - 1; i >= 0; i-- {
+		sample := c.recentFollows[i]
+		if time.Since(sample.at) < 30*time.Minute {
+			rows = append(rows, &sample.clip)
+		}
+	}
+	return rows
 }

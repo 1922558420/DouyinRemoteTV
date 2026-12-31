@@ -152,6 +152,15 @@ final class PlayerController: ObservableObject {
     let p = AVPlayer(playerItem: item)
     p.defaultRate = speed
     p.isMuted = true
+    // Discover the track alongside buffering. Keep the first samples quiet
+    // until the audio mix is installed, even if video is ready first.
+    p.volume = 0
+    Task { @MainActor [weak p, weak item] in
+      let track = try? await asset.loadTracks(withMediaType: .audio).first
+      guard let p, let item, p.currentItem === item else { return }
+      if let track { item.audioMix = TVLevelingMix(track) }
+      p.volume = 1
+    }
     p.automaticallyWaitsToMinimizeStalling = true
     p.actionAtItemEnd = .pause
     return p

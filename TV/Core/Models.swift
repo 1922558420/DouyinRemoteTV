@@ -29,10 +29,10 @@ struct Response: Decodable {
   var saved: Bool?
 }
 enum CoreError: LocalizedError {
-  case transport(String)
+  case transport(String), verification(String)
   var errorDescription: String? {
     switch self {
-    case .transport(let s): return s
+    case .transport(let s), .verification(let s): return s
     }
   }
 }

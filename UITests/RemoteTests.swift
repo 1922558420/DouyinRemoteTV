@@ -73,7 +73,15 @@ final class RemoteTests: XCTestCase {
     remote.press(.select)
     remote.press(.select, forDuration: 0.85)
     XCTAssertTrue(app.buttons["清屏"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.buttons["音量均衡  ·  开"].exists)
     capture("menu")
+    for expected in ["关", "开"] {
+      for _ in 0..<4 { remote.press(.down) }
+      remote.press(.select)
+      XCTAssertTrue(paused.waitForExistence(timeout: 4))
+      remote.press(.select, forDuration: 0.85)
+      XCTAssertTrue(app.buttons["音量均衡  ·  " + expected].waitForExistence(timeout: 4))
+    }
     remote.press(.select)
     sleep(1)
     XCTAssertFalse(app.images["paused"].exists)

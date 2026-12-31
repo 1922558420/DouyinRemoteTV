@@ -48,7 +48,7 @@ struct ContentView: View {
             ProgressView()
             Text(store.loadingText)
           } else if !store.failure.isEmpty {
-            Text(store.failure)
+            Text(store.failure).multilineTextAlignment(.center).frame(maxWidth: 1350)
             Text("按中央键重试   ·   按返回键进入首页").foregroundStyle(.secondary)
           }
         }
@@ -65,8 +65,8 @@ struct ContentView: View {
       } else if let panel = store.panel {
         HStack(spacing: 0) {
           Color.black.opacity(0.44)
-          VStack(alignment: .leading, spacing: panel == .actions ? 14 : 27) { drawer(panel) }
-            .padding(.horizontal, 65).padding(.vertical, panel == .actions ? 52 : 72)
+          VStack(alignment: .leading, spacing: panel == .actions ? 10 : 27) { drawer(panel) }
+            .padding(.horizontal, 65).padding(.vertical, panel == .actions ? 36 : 72)
             .frame(width: panel == .comments ? 810 : 680, alignment: .leading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .background(deep.opacity(0.985))
@@ -127,6 +127,11 @@ struct ContentView: View {
       option("刷新推荐", "arrow.clockwise") { store.refreshHome() }
       option("关注动态", "person.2") {
         if store.logged { store.reset("following", title: "关注") } else { store.open(.account) }
+      }
+      if store.logged {
+        option("关注作者作品", "person.crop.rectangle.stack") {
+          store.reset("followingPosts", title: "关注 · 作者作品")
+        }
       }
       option("搜索视频", "magnifyingglass") { store.open(.search) }
       if let viewer = store.viewer, store.logged {
@@ -219,6 +224,11 @@ struct ContentView: View {
         HStack(spacing: 24) {
           seekButton(forward: false)
           seekButton(forward: true)
+        }
+        option("音量均衡  ·  " + (store.levelAudio ? "开" : "关"), "waveform") {
+          store.levelAudio.toggle()
+          store.open(nil)
+          store.toast(store.levelAudio ? "已开启音量均衡" : "已恢复原声")
         }
         option(x.Liked ? "取消点赞" : "点赞", x.Liked ? "heart.fill" : "heart") {
           store.interact("like", !x.Liked)
@@ -327,7 +337,7 @@ struct Playback: View {
       }
       #if DEBUG && targetEnvironment(simulator)
         if !cleanScreen && video.progress > 0 && !video.waiting {
-          Text("播放中 · " + video.routeLabel).font(.system(size: 22)).frame(
+          Text("播放中 · " + (TVLevelingBuffers() > 0 ? "音频已处理 · " : "") + video.routeLabel).font(.system(size: 22)).frame(
             maxHeight: .infinity, alignment: .top
           ).padding(
             .top, 64
