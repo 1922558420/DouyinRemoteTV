@@ -12,7 +12,7 @@ struct ContentView: View {
   @Environment(\.scenePhase) var phase
   @State private var term = ""
   @FocusState private var checkFocused: Bool
-  @AppStorage("cleanScreen") private var cleanScreen = false
+  @FocusState private var focusedWork: String?
   var body: some View {
     Group {
       if store.choosing {
@@ -24,8 +24,11 @@ struct ContentView: View {
       .onAppear { store.start() }
       .onChange(of: phase) { value in
         store.active = value == .active
-        store.video.suspend(!store.active || store.panel != nil)
-        if store.active { store.refillIfNeeded() }
+        store.video.suspend(!store.active || store.panel?.blocksPlayback == true)
+        if store.active {
+          store.showControls()
+          store.refillIfNeeded()
+        }
       }
   }
   private var mainScreen: some View {
@@ -37,9 +40,21 @@ struct ContentView: View {
           .zIndex(2)
       }
       Color.black
-      Playback(video: store.video, cover: store.clip?.Cover, cleanScreen: cleanScreen)
+      Playback(
+        video: store.video, cover: store.clip?.Cover, fading: store.fading,
+        controlsVisible: store.controlsVisible
+      )
+      .padding(.trailing, store.panel.map { $0.blocksPlayback ? 0 : drawerWidth($0) } ?? 0)
       if let x = store.clip {
-        if !cleanScreen { Metadata(x: x) }
+        #if DEBUG && targetEnvironment(simulator)
+          if ProcessInfo.processInfo.arguments.contains("-UITestDiagnostics") {
+            Text("·").font(.caption).accessibilityIdentifier("testClip")
+              .accessibilityValue(x.id).frame(maxHeight: .infinity, alignment: .top)
+          }
+        #endif
+        if store.panel == nil && store.controlsVisible {
+          Metadata(x: x).opacity(store.fading ? 0 : 1)
+        }
       } else {
         VStack(spacing: 26) {
           Image(systemName: "play.fill").font(.system(size: 80)).foregroundColor(mintTV)
@@ -49,7 +64,8 @@ struct ContentView: View {
             Text(store.loadingText)
           } else if !store.failure.isEmpty {
             Text(store.failure).multilineTextAlignment(.center).frame(maxWidth: 1350)
-            Text("按中央键重试   ·   按返回键进入首页").foregroundStyle(.secondary)
+            Text(store.mode == "feed" ? "按中央键重试   ·   按返回键进入首页" : "按中央键重试   ·   按返回键回到推荐")
+              .foregroundStyle(.secondary)
           }
         }
       }
@@ -64,10 +80,10 @@ struct ContentView: View {
         }.zIndex(3).onExitCommand { store.leaveAccount() }
       } else if let panel = store.panel {
         HStack(spacing: 0) {
-          Color.black.opacity(0.44)
+          Color.black.opacity(panel.blocksPlayback ? 0.44 : 0)
           VStack(alignment: .leading, spacing: panel == .actions ? 10 : 27) { drawer(panel) }
             .padding(.horizontal, 65).padding(.vertical, panel == .actions ? 36 : 72)
-            .frame(width: panel == .comments ? 810 : 680, alignment: .leading)
+            .frame(width: drawerWidth(panel), alignment: .leading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .background(deep.opacity(0.985))
             .id(panel)
@@ -77,17 +93,19 @@ struct ContentView: View {
             store.open(.actions)
           } else if panel == .account {
             store.leaveAccount()
+          } else if panel == .works {
+            store.open(.author)
           } else if panel == .search {
-            store.open(.home)
+            store.open(nil)
           } else {
             store.open(nil)
           }
         }
       } else {
-        RemoteView(send: store.remote)
+        RemoteView(canScrub: store.controlsVisible, send: store.remote)
       }
       let notice = store.message.isEmpty && store.pending ? "正在加载下一条…" : store.message
-      if !notice.isEmpty && (!cleanScreen || store.panel != nil || store.clip == nil) {
+      if !notice.isEmpty {
         Text(notice).font(.system(size: 30, weight: .medium))
           .padding(.horizontal, 36).padding(.vertical, 16).background(
             .regularMaterial, in: Capsule()
@@ -95,6 +113,13 @@ struct ContentView: View {
           .frame(maxHeight: .infinity, alignment: .top).padding(.top, 80)
       }
     }.ignoresSafeArea()
+  }
+  private func drawerWidth(_ panel: Panel) -> CGFloat {
+    switch panel {
+    case .works: return 840
+    case .comments: return 810
+    default: return 680
+    }
   }
   func option(_ text: String, _ icon: String, _ run: @escaping () -> Void) -> some View {
     Button(action: run) {
@@ -135,7 +160,9 @@ struct ContentView: View {
       }
       option("搜索视频", "magnifyingglass") { store.open(.search) }
       if let viewer = store.viewer, store.logged {
-        Button { store.open(.account) } label: {
+        Button {
+          store.open(.account)
+        } label: {
           HStack(spacing: 20) {
             ViewerAvatar(viewer: viewer, size: 48).id(viewer.id)
             Text(store.accountLabel).lineLimit(1)
@@ -149,9 +176,9 @@ struct ContentView: View {
       Spacer()
       VStack(alignment: .leading, spacing: 12) {
         Text("上滑上一条　下滑下一条")
-        Text("左滑看作者　右滑看评论")
-        Text("长按左右键快退或快进 10 秒")
-        Text("长按中央键可清屏、调倍速或设置连播")
+        Text("左键看评论　右键看作者")
+        Text("信息显示时左右滑动调整进度")
+        Text("长按中央键调倍速或设置连播")
       }.font(.system(size: 25)).foregroundStyle(.secondary)
     case .author:
       if let x = store.clip {
@@ -174,13 +201,47 @@ struct ContentView: View {
           Text(store.profileStatus).foregroundStyle(.secondary).font(.system(size: 26))
         }
         option("浏览作者作品", "play.square.stack") {
-          store.reset("author", title: "@" + x.Author, author: x.Sec)
+          store.open(.works)
         }
         option(x.Followed ? "取消关注" : "关注作者", "person.badge.plus") {
           store.interact("follow", !x.Followed)
         }
         option("返回视频", "arrow.uturn.backward") { store.open(nil) }
       }
+    case .works:
+      Text("作者作品").font(.title2.bold())
+      Text("@" + (store.clip?.Author ?? "")).font(.system(size: 26)).foregroundStyle(mintTV)
+        .lineLimit(1)
+      ScrollView {
+        LazyVGrid(
+          columns: Array(repeating: GridItem(.flexible(), spacing: 28), count: 3),
+          alignment: .leading, spacing: 32
+        ) {
+          ForEach(store.works) { work in
+            Button {
+              store.playWork(work.id)
+            } label: {
+              WorkCard(work: work, current: work.id == store.clip?.id)
+            }.buttonStyle(.card)
+              .focused($focusedWork, equals: work.id)
+              .accessibilityIdentifier("work-" + work.id)
+          }
+        }.padding(24)
+        if store.worksBusy { ProgressView().padding() }
+        if !store.worksError.isEmpty {
+          Text(store.worksError).font(.system(size: 25)).multilineTextAlignment(.center)
+        }
+        if store.worksMore && !store.worksBusy {
+          option(store.worksError.isEmpty ? "加载更多作品" : "继续加载", "chevron.down") {
+            store.loadWorks()
+          }.padding(24)
+        }
+      }
+      .onChange(of: store.works.first?.id) { id in
+        guard let id else { return }
+        focusedWork = store.works.first(where: { $0.id == store.clip?.id })?.id ?? id
+      }
+      option("返回作者资料", "arrow.uturn.backward") { store.open(.author) }
     case .playbackMode:
       Text("播放模式").font(.title2.bold())
       ForEach(PlaybackMode.allCases, id: \.self) { mode in
@@ -210,10 +271,6 @@ struct ContentView: View {
         Text(x.Author.isEmpty ? "抖音" : "@" + x.Author).font(.title3.bold()).lineLimit(1)
         if !x.Title.isEmpty {
           Text(x.Title).lineLimit(1).font(.system(size: 27)).foregroundStyle(.secondary)
-        }
-        option(cleanScreen ? "退出清屏" : "清屏", cleanScreen ? "eye" : "eye.slash") {
-          cleanScreen.toggle()
-          store.open(nil)
         }
         option("倍速  ·  " + PlayerController.label(store.video.speed), "speedometer") {
           store.open(.speeds)
@@ -321,11 +378,12 @@ struct ContentView: View {
 struct Playback: View {
   @ObservedObject var video: PlayerController
   let cover: String?
-  let cleanScreen: Bool
+  let fading: Bool
+  let controlsVisible: Bool
   var body: some View {
     ZStack {
       PlayerHostView(screen: video.screen)
-      if !cleanScreen && !video.hasFrame && !video.failed, let cover,
+      if !video.hasFrame && !video.failed, let cover,
         let url = URL(string: cover)
       {
         ZStack {
@@ -336,8 +394,12 @@ struct Playback: View {
         }.transition(.identity)
       }
       #if DEBUG && targetEnvironment(simulator)
-        if !cleanScreen && video.progress > 0 && !video.waiting {
-          Text("播放中 · " + (TVLevelingBuffers() > 0 ? "音频已处理 · " : "") + video.routeLabel).font(.system(size: 22)).frame(
+        if ProcessInfo.processInfo.arguments.contains("-UITestDiagnostics") && video.progress > 0
+          && !video.waiting
+        {
+          Text("播放中 · " + (TVLevelingBuffers() > 0 ? "音频已处理 · " : "") + video.routeLabel).font(
+            .system(size: 22)
+          ).frame(
             maxHeight: .infinity, alignment: .top
           ).padding(
             .top, 64
@@ -352,25 +414,57 @@ struct Playback: View {
             mintTV)
           Text("按中央键重试或下滑切换").font(.system(size: 26))
         }.padding(36).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26))
-      } else if !cleanScreen && video.paused {
+      } else if video.paused && controlsVisible {
         Image(systemName: "play.fill").accessibilityIdentifier("paused").accessibilityValue(
           String(video.progress)
         ).font(.system(size: 72))
           .padding(42).background(.black.opacity(0.48), in: Circle())
-      } else if !cleanScreen && video.waiting {
+          .opacity(fading ? 0 : 1)
+      } else if video.waiting && !video.paused {
         ProgressView()
       }
-      if !cleanScreen {
+      if !video.failed && controlsVisible {
         GeometryReader { g in
           ZStack(alignment: .leading) {
             Rectangle().fill(.white.opacity(0.16))
             Rectangle().fill(mintTV).frame(width: g.size.width * video.progress)
           }.frame(height: 4).frame(maxHeight: .infinity, alignment: .bottom)
-        }
+        }.opacity(fading ? 0 : 1)
       }
     }
   }
 }
+private struct WorkCard: View {
+  let work: Clip
+  let current: Bool
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Color(white: 0.13).aspectRatio(3.0 / 4, contentMode: .fit)
+        .overlay {
+          AsyncImage(url: URL(string: work.Cover)) { image in
+            image.resizable().scaledToFill()
+          } placeholder: {
+            Image(systemName: "film").foregroundStyle(.secondary)
+          }
+        }.clipped()
+        .overlay(alignment: .bottomLeading) {
+          let seconds = work.Duration / 1000
+          Text(current ? "当前视频" : String(format: "%d:%02d", seconds / 60, seconds % 60))
+            .font(.system(size: 21, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(current ? mintTV : Color.white)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(.black.opacity(0.78), in: Capsule()).padding(9)
+        }
+      Text(work.Title.isEmpty ? "作品 · " + count(work.Likes) + " 赞" : work.Title)
+        .font(.system(size: 22, weight: .medium)).foregroundColor(.white)
+        .lineLimit(2).frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .padding(.horizontal, 9)
+    }.background(Color(white: 0.12))
+      .overlay(RoundedRectangle(cornerRadius: 10).stroke(current ? mintTV : .clear, lineWidth: 4))
+      .clipShape(RoundedRectangle(cornerRadius: 10))
+  }
+}
+
 struct Metadata: View {
   @EnvironmentObject var store: Store
   let x: Clip

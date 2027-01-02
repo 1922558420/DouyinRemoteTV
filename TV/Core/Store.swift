@@ -4,7 +4,9 @@ import UIKit
 @MainActor
 final class Store: ObservableObject {
   let video = PlayerController()
-  @Published var levelAudio = UserDefaults.standard.object(forKey: "playback.levelAudio") as? Bool ?? true {
+  @Published var levelAudio =
+    UserDefaults.standard.object(forKey: "playback.levelAudio") as? Bool ?? true
+  {
     didSet {
       TVSetLeveling(levelAudio)
       UserDefaults.standard.set(levelAudio, forKey: "playback.levelAudio")
@@ -111,6 +113,151 @@ final class Store: ObservableObject {
     didSet { if !active { pending = false } }
   }
   @Published var hint = true
+  @Published private(set) var controlsVisible = true
+  @Published private(set) var fading = false
+  private var hideTask: Task<Void, Never>?
+  func showControls() {
+    hideTask?.cancel()
+    controlsVisible = true
+    fading = false
+    guard panel == nil, active, clip != nil else { return }
+    hideTask = Task { [weak self] in
+      do {
+        try await Task.sleep(for: .seconds(3))
+        withAnimation(.linear(duration: 1)) { self?.fading = true }
+        try await Task.sleep(for: .seconds(1))
+        self?.controlsVisible = false
+      } catch {}
+    }
+  }
+
+  // Keep the root feed, never a second set of decoders or an account-independent history.
+  private struct Recommendation {
+    var clips: [Clip]
+    let index, page, empty: Int
+    let cursor: String
+    let more, member: Bool
+    let recent: [String]
+    let position: Double
+    let paused: Bool
+  }
+  private var savedFeed: Recommendation?
+  private func saveFeed() {
+    guard recommendations, clip != nil else { return }
+    savedFeed = Recommendation(
+      clips: clips, index: index, page: page, empty: empty,
+      cursor: cursor, more: more, member: memberFeed, recent: recentPageIDs,
+      position: video.position, paused: video.paused)
+  }
+  func returnToFeed() {
+    guard !recommendations else { return }
+    guard let saved = savedFeed else {
+      reset()
+      return
+    }
+    savedFeed = nil
+    cancelStream()
+    video.clear()
+    mode = "feed"
+    heading = "推荐"
+    query = ""
+    sec = ""
+    clips = saved.clips
+    index = saved.index
+    page = saved.page
+    cursor = saved.cursor
+    more = saved.more
+    empty = saved.empty
+    memberFeed = saved.member
+    recentPageIDs = saved.recent
+    open(nil)
+    video.update(clips, index, resumeAt: saved.position, paused: saved.paused)
+  }
+  private func cancelStream() {
+    streamID = UUID()
+    feedTask?.cancel()
+    refillTask?.cancel()
+    refillTask = nil
+    toastTask?.cancel()
+    message = ""
+    failure = ""
+    pending = false
+    loading = false
+    consecutiveSkips = 0
+    refillFailures = 0
+    recentPageIDs = []
+  }
+
+  @Published private(set) var works: [Clip] = []
+  @Published private(set) var worksBusy = false
+  @Published private(set) var worksError = ""
+  @Published private(set) var worksMore = true
+  private var worksCursor = "0"
+  func loadWorks() {
+    guard panel == .works, let x = clip, worksMore, !worksBusy else { return }
+    guard !x.Sec.isEmpty else {
+      worksError = "缺少作者资料"
+      worksMore = false
+      return
+    }
+    worksBusy = true
+    worksError = ""
+    panelTask = Task {
+      defer { if !Task.isCancelled { worksBusy = false } }
+      do {
+        let result = try await api.call("author", ["Sec": x.Sec, "Cursor": worksCursor])
+        try Task.checkCancellation()
+        appendWorks(result.clips ?? [], next: result.cursor ?? "", hasMore: result.more == true)
+      } catch {
+        guard !Task.isCancelled else { return }
+        if case CoreError.verification = error { worksMore = false }
+        if works.isEmpty { showKnownWorks(of: x) }
+        worksError = error.localizedDescription
+      }
+    }
+  }
+  // Never substitute unrelated recommendations for unavailable author posts.
+  private func showKnownWorks(of author: Clip) {
+    guard !author.Sec.isEmpty else { return }
+    var ids = Set<String>()
+    works = ([author] + clips + (savedFeed?.clips ?? [])).filter {
+      $0.Sec == author.Sec && ids.insert($0.id).inserted
+    }
+  }
+  func appendWorks(_ page: [Clip], next: String, hasMore: Bool) {
+    guard panel == .works else { return }
+    var ids = Set(works.map(\.id))
+    works.append(
+      contentsOf: page.filter {
+        !$0.id.isEmpty && !$0.URLs.isEmpty && ids.insert($0.id).inserted
+      })
+    worksMore = hasMore && !next.isEmpty && next != worksCursor
+    worksCursor = next
+    if works.isEmpty, let x = clip {
+      showKnownWorks(of: x)
+      worksError = "本页暂无新作品，显示已加载的视频"
+    }
+  }
+  func playWork(_ id: String) {
+    guard panel == .works, let x = clip, let selected = works.firstIndex(where: { $0.id == id })
+    else { return }
+    saveFeed()
+    cancelStream()
+    video.clear()
+    mode = "author"
+    heading = "@" + x.Author
+    memberFeed = false
+    query = ""
+    sec = x.Sec
+    clips = works
+    index = selected
+    cursor = worksCursor
+    more = worksMore && worksError.isEmpty
+    page = 1
+    empty = 0
+    open(nil)
+    video.update(clips, index)
+  }
   private var commentCursor = ""
   private var query = ""
   private var sec = ""
@@ -163,6 +310,9 @@ final class Store: ObservableObject {
 
   func showProfiles() {
     guard !working else { return }
+    savedFeed = nil
+    hideTask?.cancel()
+    works = []
     selectionTask?.cancel()
     panelTask?.cancel()
     accountTask?.cancel()
@@ -274,13 +424,8 @@ final class Store: ObservableObject {
     _ stream: String = "feed", title: String = "推荐", keyword: String = "", author: String = "",
     keepPanel: Bool = false, discard: Bool = false
   ) {
-    if !keepPanel { open(nil) }
-    feedTask?.cancel()
-    refillTask?.cancel()
-    refillTask = nil
-    recentPageIDs.removeAll()
-    refillFailures = 0
-    streamID = UUID()
+    if stream == "feed" { savedFeed = nil } else { saveFeed() }
+    cancelStream()
     // Do not tear down playback while a replacement page is still in flight.
     let replacing =
       !discard && clip != nil && recommendations && stream == "feed" && memberFeed == hasSession
@@ -298,10 +443,7 @@ final class Store: ObservableObject {
     cursor = "0"
     empty = 0
     more = true
-    failure = ""
-    consecutiveSkips = 0
-    pending = false
-    loading = false
+    if !keepPanel { open(nil) }
     if replacing && !keepPanel { toast("正在刷新推荐…") }
     load(replacing: replacing)
   }
@@ -412,6 +554,7 @@ final class Store: ObservableObject {
           verifyAccount(refreshFeed: true)
           return
         }
+        let previous = clip?.id
         var known = Set(clips.map(\.id))
         if recommendations {
           known.formUnion(FeedHistory(slot: memberFeed ? viewer?.id : nil).seen)
@@ -435,7 +578,10 @@ final class Store: ObservableObject {
           index += 1
           pending = false
         }
-        if clip != nil { video.update(clips, index) }
+        if clip != nil {
+          video.update(clips, index)
+          if previous != clip?.id { showControls() }
+        }
         if !grew && !more {
           pending = false
           if clips.isEmpty {
@@ -482,6 +628,7 @@ final class Store: ObservableObject {
         index -= 25
       }
       video.update(clips, index)
+      showControls()
       if delta > 0 && refillFailures >= 3 { refillFailures = 0 }
       if ahead <= 3 && refillFailures == 0 { load() } else { refillIfNeeded() }
     } else if delta > 0 {
@@ -503,12 +650,13 @@ final class Store: ObservableObject {
   func remote(_ action: RemoteAction) {
     guard panel == nil && !choosing else { return }
     switch action {
-    case .back: open(.home)
+    case .back: if recommendations { open(.home) } else { returnToFeed() }
     case .options: open(clip == nil ? .home : .actions)
     case .toggle:
       if clip != nil {
         pending = false
         video.toggle()
+        showControls()
       } else if !loading {
         if recommendations {
           refreshHome()
@@ -516,21 +664,23 @@ final class Store: ObservableObject {
           reset(mode, title: heading, keyword: query, author: sec)
         }
       }
+    case .scrub(let seconds): seek(seconds)
     case .seekForward: seek(10)
     case .seekBackward: seek(-10)
     case .up: move(-1)
     case .down:
       consecutiveSkips = 0
       move(1)
-    case .left:
+    case .right:
       if clip != nil { open(.author) } else { toast("作者信息不可用") }
-    case .right: if clip != nil { open(.comments) }
+    case .left: if clip != nil { open(.comments) }
     }
   }
   func seek(_ seconds: Double) {
     guard clip != nil else { return }
     if panel != nil { open(nil) }
     pending = false
+    showControls()
     if let position = video.seek(by: seconds) {
       toast((seconds > 0 ? "快进" : "快退") + "  ·  " + position)
     } else {
@@ -547,7 +697,22 @@ final class Store: ObservableObject {
     if destination == nil { refillIfNeeded() }
     if destination != nil { pending = false }
     qr = nil
-    video.suspend(!active || destination != nil)
+    video.suspend(!active || destination?.blocksPlayback == true)
+    showControls()
+    works = []
+    worksBusy = false
+    if destination == .works {
+      worksError = ""
+      if mode == "author", sec == clip?.Sec {
+        works = clips
+        worksCursor = cursor
+        worksMore = more
+      } else {
+        worksCursor = "0"
+        worksMore = true
+        loadWorks()
+      }
+    }
     if destination == .author, let x = clip {
       profile = nil
       profileStatus = "正在加载作者资料…"
@@ -593,6 +758,7 @@ final class Store: ObservableObject {
     canCheckLogin = false
     let switching = refreshFeed || !memberFeed && recommendations
     if switching {
+      savedFeed = nil
       // Invalidate both the old queue and any in-flight prefetch before changing identity.
       feedTask?.cancel()
       refillTask?.cancel()
@@ -800,12 +966,19 @@ final class Store: ObservableObject {
       defer { working = false }
       do {
         _ = try await api.call(op, ["ID": x.id, "Sec": x.Sec, "UID": x.UID, "Enable": enabled])
-        for i in clips.indices {
-          if op == "follow" && clips[i].Sec == x.Sec { clips[i].Followed = enabled }
-          if clips[i].id == x.id {
-            if op == "like" { clips[i].Liked = enabled }
-            if op == "save" { clips[i].Saved = enabled }
+        func apply(_ clips: inout [Clip]) {
+          for i in clips.indices {
+            if op == "follow" && clips[i].Sec == x.Sec { clips[i].Followed = enabled }
+            if clips[i].id == x.id {
+              if op == "like" { clips[i].Liked = enabled }
+              if op == "save" { clips[i].Saved = enabled }
+            }
           }
+        }
+        apply(&clips)
+        if var saved = savedFeed {
+          apply(&saved.clips)
+          savedFeed = saved
         }
         if panel == .actions { open(nil) }
         toast(enabled ? "操作成功" : "已取消")

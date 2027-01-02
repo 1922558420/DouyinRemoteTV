@@ -3,6 +3,7 @@ import XCTest
 @MainActor
 final class RemoteTests: XCTestCase {
   private func launchGuest(_ app: XCUIApplication) {
+    app.launchArguments.append("-UITestDiagnostics")
     app.launch()
     XCTAssertTrue(app.buttons["游客观看"].waitForExistence(timeout: 12))
     XCTAssertTrue(app.buttons["添加账号"].exists)
@@ -24,7 +25,7 @@ final class RemoteTests: XCTestCase {
     app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
     launchGuest(app)
     let remote = XCUIRemote.shared
-    let clip = app.staticTexts["clip"]
+    let clip = app.staticTexts["testClip"]
     guard clip.waitForExistence(timeout: 55) else {
       XCTFail(
         "Feed did not load: "
@@ -37,7 +38,7 @@ final class RemoteTests: XCTestCase {
     XCTAssertNotNil(first)
     XCTAssertNotEqual(first, "7720861201596452137")
     print("First video path: " + play.label)
-    // Compare the same paused frame before and after selecting the first menu item.
+    // A paused seek should not unpause playback.
     remote.press(.select)
     XCTAssertTrue(app.images["paused"].waitForExistence(timeout: 3))
     capture("normal")
@@ -59,7 +60,6 @@ final class RemoteTests: XCTestCase {
     XCTAssertEqual(progress(), start, accuracy: 0.06)
     remote.press(.select, forDuration: 0.85)
     XCTAssertTrue(app.buttons["快进 10 秒"].waitForExistence(timeout: 4))
-    remote.press(.down)
     remote.press(.select)
     XCTAssertTrue(app.staticTexts["播放速度"].waitForExistence(timeout: 4))
     capture("speed")
@@ -72,32 +72,31 @@ final class RemoteTests: XCTestCase {
     print("Seek and actual playback rate passed")
     remote.press(.select)
     remote.press(.select, forDuration: 0.85)
-    XCTAssertTrue(app.buttons["清屏"].waitForExistence(timeout: 4))
-    XCTAssertTrue(app.buttons["音量均衡  ·  开"].exists)
+    XCTAssertTrue(app.buttons["音量均衡  ·  开"].waitForExistence(timeout: 4))
+    XCTAssertFalse(app.buttons["清屏"].exists)
     capture("menu")
     for expected in ["关", "开"] {
-      for _ in 0..<4 { remote.press(.down) }
+      for _ in 0..<3 { remote.press(.down) }
       remote.press(.select)
       XCTAssertTrue(paused.waitForExistence(timeout: 4))
       remote.press(.select, forDuration: 0.85)
       XCTAssertTrue(app.buttons["音量均衡  ·  " + expected].waitForExistence(timeout: 4))
     }
-    remote.press(.select)
-    sleep(1)
-    XCTAssertFalse(app.images["paused"].exists)
-    XCTAssertEqual(app.staticTexts.count, 0)
+    remote.press(.menu)
+    let metadata = app.staticTexts["clip"]
+    XCTAssertTrue(metadata.waitForExistence(timeout: 2))
+    sleep(5)
+    XCTAssertFalse(metadata.exists)
+    XCTAssertFalse(paused.exists)
     capture("clean-paused")
     remote.press(.select)
-    sleep(1)
-    XCTAssertEqual(app.staticTexts.count, 0)
+    XCTAssertTrue(metadata.waitForExistence(timeout: 2))
+    XCTAssertTrue(play.waitForExistence(timeout: 5))
+    sleep(5)
+    XCTAssertFalse(metadata.exists)
     capture("clean-playing")
     remote.press(.down)
-    sleep(2)
-    XCTAssertEqual(app.staticTexts.count, 0)
-    remote.press(.select, forDuration: 0.85)
-    XCTAssertTrue(app.buttons["退出清屏"].waitForExistence(timeout: 4))
-    remote.press(.select)
-    XCTAssertTrue(clip.waitForExistence(timeout: 4))
+    XCTAssertTrue(metadata.waitForExistence(timeout: 2))
     XCTAssertNotEqual(first, clip.value as? String)
     XCTAssertTrue(play.waitForExistence(timeout: 25))
     XCTAssertEqual(play.value as? String, "1.25")
@@ -119,12 +118,22 @@ final class RemoteTests: XCTestCase {
     XCTAssertTrue(app.buttons["返回播放"].waitForExistence(timeout: 4))
     remote.press(.menu)
     sleep(1)
-    remote.press(.left)
+    remote.press(.right)
+    XCTAssertTrue(app.buttons["浏览作者作品"].waitForExistence(timeout: 4))
+    XCTAssertTrue(play.waitForExistence(timeout: 12))
+    XCTAssertEqual(play.value as? String, "1.25")
+    remote.press(.select)
+    XCTAssertTrue(app.staticTexts["作者作品"].waitForExistence(timeout: 4))
+    XCTAssertTrue(play.waitForExistence(timeout: 12))
+    XCTAssertEqual(play.value as? String, "1.25")
+    remote.press(.menu)
     XCTAssertTrue(app.buttons["浏览作者作品"].waitForExistence(timeout: 4))
     remote.press(.menu)
     sleep(1)
-    remote.press(.right)
+    remote.press(.left)
     XCTAssertTrue(app.buttons["返回视频"].waitForExistence(timeout: 4))
+    XCTAssertTrue(play.waitForExistence(timeout: 12))
+    XCTAssertEqual(play.value as? String, "1.25")
     remote.press(.menu)
     sleep(1)
     remote.press(.menu)
@@ -165,7 +174,7 @@ final class RemoteTests: XCTestCase {
       }
       XCTAssertTrue(ids.insert(current).inserted, "Repeated clip at index \(i)")
       print(
-        "Playback advanced to item \(i+1) " + play.label
+        "Playback advanced to item \(i+1)"
           + String(format: " %.2fs", Date().timeIntervalSince(began)))
     }
     // Change direction while new players and their covers are still loading.
@@ -201,13 +210,12 @@ final class RemoteTests: XCTestCase {
     let app = XCUIApplication()
     app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-UITestShortItems"]
     let remote = XCUIRemote.shared
-    let clip = app.staticTexts["clip"]
+    let clip = app.staticTexts["testClip"]
     let playing = app.staticTexts["position"]
     let paused = app.images["paused"]
     func openModes(current: String) {
       remote.press(.select, forDuration: 0.85)
       XCTAssertTrue(app.buttons["播放模式  ·  " + current].waitForExistence(timeout: 5))
-      remote.press(.down)
       remote.press(.down)
       remote.press(.select)
       XCTAssertTrue(app.staticTexts["播放模式"].waitForExistence(timeout: 5))
@@ -244,7 +252,7 @@ final class RemoteTests: XCTestCase {
     XCTAssertTrue(paused.waitForExistence(timeout: 4))
     let held = clip.value as? String
     sleep(5)
-    XCTAssertTrue(paused.exists)
+    XCTAssertFalse(paused.exists)
     XCTAssertEqual(held, clip.value as? String)
     remote.press(.select)
     waitForNext()

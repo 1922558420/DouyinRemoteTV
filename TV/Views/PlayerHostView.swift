@@ -41,13 +41,18 @@ struct PlayerHostView: UIViewRepresentable {
 }
 
 struct RemoteView: UIViewRepresentable {
+  let canScrub: Bool
   var send: (RemoteAction) -> Void
   func makeUIView(context: Context) -> Receiver {
     let v = Receiver()
+    v.canScrub = canScrub
     v.send = send
     return v
   }
-  func updateUIView(_ v: Receiver, context: Context) { v.send = send }
+  func updateUIView(_ v: Receiver, context: Context) {
+    v.canScrub = canScrub
+    v.send = send
+  }
   final class Receiver: UIView {
     var send: (RemoteAction) -> Void = { _ in }
     private var hold: Timer?
@@ -56,33 +61,49 @@ struct RemoteView: UIViewRepresentable {
     private var seekTimer: Timer?
     private var lastSwipe = 0.0
     override var canBecomeFocused: Bool { true }
+    var canScrub = false
+    private enum Drag { case vertical, navigation, scrub }
+    private var drag: Drag?
+    private var lastOffset: CGFloat = 0
+    private var lastSeek = 0.0
     override init(frame: CGRect) {
       super.init(frame: frame)
-      let pan = UIPanGestureRecognizer(target: self, action: #selector(panEnded(_:)))
-      pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirect.rawValue)]
-      for direction: UISwipeGestureRecognizer.Direction in [.up, .down, .left, .right] {
-        let g = UISwipeGestureRecognizer(target: self, action: #selector(swipe(_:)))
-        g.direction = direction
-        g.allowedTouchTypes = [
-          NSNumber(value: UITouch.TouchType.indirect.rawValue),
-          NSNumber(value: UITouch.TouchType.direct.rawValue),
-        ]
-        addGestureRecognizer(g)
-        pan.require(toFail: g)
+      let pan = UIPanGestureRecognizer(target: self, action: #selector(panChanged(_:)))
+      pan.allowedTouchTypes = [UITouch.TouchType.indirect, .direct].map {
+        NSNumber(value: $0.rawValue)
       }
       addGestureRecognizer(pan)
     }
-    // Slow drags are often too long for UISwipeGestureRecognizer.
-    @objc private func panEnded(_ g: UIPanGestureRecognizer) {
-      guard g.state == .ended else { return }
-      let delta = g.translation(in: self)
-      let x = abs(delta.x)
-      let y = abs(delta.y)
-      guard max(x, y) >= 48 else { return }
-      if y > x * 1.15 {
-        navigate(delta.y > 0 ? .down : .up)
-      } else if x > y * 1.15 {
-        navigate(delta.x > 0 ? .right : .left)
+
+    // Lock the axis and intent once. A fade mid-drag must never open a drawer.
+    @objc private func panChanged(_ g: UIPanGestureRecognizer) {
+      handleDrag(g.translation(in: self), g.state)
+    }
+    func handleDrag(_ d: CGPoint, _ state: UIGestureRecognizer.State) {
+      if state == .began {
+        drag = nil
+        lastOffset = 0
+        lastSeek = 0
+      }
+      guard state == .began || state == .changed || state == .ended else { return }
+      if drag == nil {
+        guard max(abs(d.x), abs(d.y)) >= 32 else { return }
+        if abs(d.y) > abs(d.x) * 1.15 { drag = .vertical }
+        if abs(d.x) > abs(d.y) * 1.15 { drag = canScrub ? .scrub : .navigation }
+      }
+      switch drag {
+      case .vertical:
+        if state == .ended && abs(d.y) >= 45 { navigate(d.y > 0 ? .down : .up) }
+      case .navigation:
+        if state == .ended && abs(d.x) >= 45 { navigate(d.x > 0 ? .right : .left) }
+      case .scrub:
+        let now = CACurrentMediaTime()
+        let delta = d.x - lastOffset
+        guard abs(delta) >= 12, state == .ended || now - lastSeek >= 0.12 else { return }
+        lastSeek = now
+        lastOffset = d.x
+        send(.scrub(Double(delta) / 18))
+      case nil: break
       }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -128,16 +149,6 @@ struct RemoteView: UIViewRepresentable {
       guard now - lastSwipe > 0.16 else { return }
       lastSwipe = now
       send(event)
-    }
-    @objc private func swipe(_ g: UISwipeGestureRecognizer) {
-      guard g.state == .ended else { return }
-      switch g.direction {
-      case .up: navigate(.up)
-      case .down: navigate(.down)
-      case .left: navigate(.left)
-      case .right: navigate(.right)
-      default: break
-      }
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       guard let key = presses.first?.type else { return }

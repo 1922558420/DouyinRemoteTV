@@ -29,7 +29,8 @@ struct Response: Decodable {
   var saved: Bool?
 }
 enum CoreError: LocalizedError {
-  case transport(String), verification(String)
+  case transport(String)
+  case verification(String)
   var errorDescription: String? {
     switch self {
     case .transport(let s), .verification(let s): return s
@@ -42,9 +43,13 @@ enum PlaybackMode: String, CaseIterable {
   var icon: String { self == .loop ? "repeat.1" : "play.square.stack" }
 }
 enum Panel: Equatable {
-  case home, account, actions, speeds, playbackMode, comments, search, author
+  case home, account, actions, speeds, playbackMode, comments, search, author, works
+  var blocksPlayback: Bool { self == .account }
 }
-enum RemoteAction { case up, down, left, right, toggle, options, back, seekForward, seekBackward }
+enum RemoteAction {
+  case up, down, left, right, toggle, options, back, seekForward, seekBackward
+  case scrub(Double)
+}
 
 // Keep only recommendation IDs that reached the screen, never signed URLs or profile data.
 struct FeedHistory {
